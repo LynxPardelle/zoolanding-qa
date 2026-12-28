@@ -103,7 +103,9 @@ async function api(path, body, key) {
   const opt = {
     cache: 'no-store',
     credentials: 'same-origin',
-    mode: 'same-origin',
+    // WebKit sends Origin: null on no-referrer POSTs in same-origin fetch mode.
+    // Keep the relative endpoint, same-origin credentials, CSP and redirect rejection.
+    mode: body ? 'cors' : 'same-origin',
     redirect: 'error',
     referrerPolicy: 'no-referrer',
   };
