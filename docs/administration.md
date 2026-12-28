@@ -1,6 +1,6 @@
 # Administer ZooLandingPage QA in testing
 
-Open the testing portal at `/board?project=zooberiah` in a trusted browser. Sign in with the permanent Cognito username and password. A temporary reviewer can still choose **Usar código temporal**. Only the board offers named sign-in. Client links keep their code-only entry. Reauthenticate after a permission change. Only a current root operator with the explicit `manageLandings` grant can see all registered sites, their tickets and their client lists. An ordinary operator stays scoped to their project. Code delivery and administrative recovery remain separate from client self-service.
+Open the testing portal at `/board?project=zooberiah` in a trusted browser. Sign in with the permanent Cognito username and password. A temporary reviewer can still choose **Usar código temporal**. Only the board offers named sign-in. Client review links support a code or an active [email invitation](invitations.md). Reauthenticate after a permission change. Only a current root operator with the explicit `manageLandings` grant can see all registered sites, their tickets and their client lists. An ordinary operator stays scoped to their project. Code delivery and administrative recovery remain separate from client self-service.
 
 ## Configure a site
 
@@ -17,7 +17,7 @@ Configure `runtimeBase` in the private testing registry with the reviewed TEST v
 
 ## Manage clients
 
-In **Clientes**, use one non-personal alias per reviewer, a validity of 1–14 days, then **Crear acceso**. Up to 50 identities per site including expired and revoked clients. Use the existing row to renew. Copy the code once into a private channel and hide it. Disable clipboard history and sync. Share the page link separately. Never put codes in URLs, tickets, screenshots or logs. No message is sent automatically.
+In **Clientes**, use one non-personal alias per reviewer, a validity of 1–14 days, then **Crear acceso**. Up to 50 identities per site including expired and revoked clients. Use the existing row to renew. Choose **Invitar por correo** for a private link, or copy the code once into a private channel and hide it. Disable clipboard history and sync. Share the page link separately. Never put codes in URLs, tickets, screenshots or logs. No message is sent automatically.
 
 - **Renovar** issues a replacement, invalidates the former grant and sessions on their next request, and keeps the client's ticket history. It can restore a revoked identity. Use a new alias for a different person. A lost code cannot be recovered from the dashboard.
 - **Revocar** removes access and the web code verifier. It leaves ticket history available to the team during the round. The manager can filter the board by alias. Reporters see only their own tickets. If another operator edited the roster or configuration, refresh before retrying.

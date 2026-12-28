@@ -1,4 +1,5 @@
 import { Board } from './board.mjs';
+import { invite, redeem, latestKey, unavailable } from './invitation.mjs';
 import { adminName, permanentAdmin, validPassword } from './administrator.mjs';
 import { discover } from './discovery.mjs';
 import { REGISTRY, rootPk, configure, compiled, publicLanding } from './landings.mjs';
@@ -36,7 +37,7 @@ function authorized(member, stage) {
   );
 }
 
-export function createService({ store, auth, origin, stage, discovery = discover }) {
+export function createService({ store, auth, origin, stage, send, discovery = discover }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
     let landingHeaders;
     try {
@@ -75,16 +76,28 @@ export function createService({ store, auth, origin, stage, discovery = discover
       const body = read
         ? { project: params.get('project') }
         : parseBody(raw, path === '/api/configure' ? 120000 : 12288);
-      const { project, ...input } = body;
-      const site = registry?.projects.find((p) => p.id === project);
-      const cat = registry ? site && compiled(site) : resolveProject(project, stage);
-      ensure(cat, denied, 403);
-      const { pk, pages } = cat;
       const matching = cookies
         .flatMap((row) => row.split(/;\s*/))
         .filter((v) => v.startsWith(sessionName + '='));
       const token = matching.length === 1 ? matching[0].slice(sessionName.length + 1) : '';
       const sessionKey = { pk: 'SESSION#' + hash(token), sk: 'AUTH' };
+      if (path === '/api/open-invite') {
+        ensure(registry && registry.invitations === true && send, denied, 403);
+        await store.limit('INVITED#IP#' + hash(source), 20);
+        const result = await redeem({
+          registry,
+          body,
+          store,
+          previous: /^[a-f0-9]{64}$/.test(token) ? sessionKey : undefined,
+        });
+        return json({ target: result.target }, cookie(result.key, result.seconds));
+      }
+      const { project, ...input } = body;
+      const site = registry?.projects.find((p) => p.id === project);
+      const cat = registry ? site && compiled(site) : resolveProject(project, stage);
+      ensure(cat, denied, 403);
+      const { pk, pages } = cat;
+
       const rosterKey = { pk, sk: 'ROSTER' };
       const personal = path === '/api/administrator';
       if (path === '/api/login' || personal) {
@@ -198,9 +211,21 @@ export function createService({ store, auth, origin, stage, discovery = discover
       );
       ensure(!site || site.enabled || operator, 'El equipo pausó el acceso a esta landing.', 403);
       if (permanent) ensure((await auth.current(session.username)) === sub, denied, 403);
-      const isAdminAction = ['/api/configure', '/api/clients', '/api/discover', '/api/password'].includes(
-        path,
-      );
+      if (session.invitation) {
+        const latest = await store.get(latestKey(pk, sub));
+        ensure(
+          registry?.invitations === true && latest?.entry === session.invitation && latest.ttl > now(),
+          unavailable,
+          403,
+        );
+      }
+      const isAdminAction = [
+        '/api/invite',
+        '/api/configure',
+        '/api/clients',
+        '/api/discover',
+        '/api/password',
+      ].includes(path);
       const who = hash(pk + '#' + sub);
       const window = testing ? await store.get({ pk, sk: 'PILOT_WINDOW' }) : null;
       if (isAdminAction) {
@@ -211,6 +236,16 @@ export function createService({ store, auth, origin, stage, discovery = discover
           at: new Date().toISOString(),
           ttl: now() + 30 * 86400,
         };
+        if (path === '/api/invite') {
+          ensure(
+            registry.invitations === true && send,
+            'Las invitaciones por correo están desactivadas.',
+            503,
+          );
+          return json(
+            await invite({ input, site, slot: window, registry, session, grant, store, origin, send, audit }),
+          );
+        }
         if (path === '/api/discover') {
           exact(input, Object.hasOwn(input, 'path') ? ['path'] : []);
           if (Object.hasOwn(input, 'path'))
@@ -370,6 +405,7 @@ export function createService({ store, auth, origin, stage, discovery = discover
           }
           admin = {
             projects: registry.projects,
+            ...(registry.invitations === true && send && { invitations: true }),
             ...(permanent && { username: session.username }),
             clients,
             clientVersion: roster?.version ?? 0,

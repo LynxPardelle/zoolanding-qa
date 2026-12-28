@@ -627,6 +627,154 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
     updateCount();
     if (!page) title.input.focus();
   }
+  function canInvite(row) {
+    return (
+      admin.invitations === true &&
+      site.enabled &&
+      site.pages.length > 0 &&
+      row?.active === true &&
+      Math.min(row.expires, admin.endsAt ?? Infinity) > Math.floor(Date.now() / 1000) + 60
+    );
+  }
+  function inviteButton(row) {
+    return action('Invitar por correo', () => invite(row), '');
+  }
+  function invite(row) {
+    if (!canInvite(row))
+      return tell('No queda tiempo para otra invitación. Actualiza la lista de clientes.');
+    tell('');
+    const dialog = el('dialog', null, 'ad-invitation');
+    const title = el('h2', 'Invitar a ' + row.alias);
+    title.id = 'ad-invitation-title';
+    dialog.setAttribute('aria-labelledby', title.id);
+    const recipient = field('Correo del destinatario', '', '', {
+      type: 'email',
+      maxLength: 254,
+      autocapitalize: 'none',
+      spellcheck: false,
+    });
+    const email = recipient.input;
+    const page = el('select');
+    const pageLabel = el('label', 'Página inicial');
+    for (const p of site.pages) page.add(new Option(p.title + ' · ' + p.path, p.id));
+    if (site.pages.some((p) => p.id === ui.selected)) page.value = ui.selected;
+    pageLabel.append(page);
+    const preview = group('ad-invitation-review');
+    function clearRecipient() {
+      email.value = '';
+      preview.replaceChildren();
+    }
+    const close = action('Cancelar', () => {
+      clearRecipient();
+      dialog.close();
+    });
+    dialog.oncancel = clearRecipient;
+    dialog.onclose = () => {
+      clearRecipient();
+      dialog.remove();
+    };
+    const notice = el('p', '', 'ad-help');
+    notice.setAttribute('role', 'status');
+    const actions = group('ad-actions');
+    function result(heading, message) {
+      title.textContent = heading;
+      notice.textContent = message;
+      close.textContent = 'Cerrar';
+      dialog.replaceChildren(title, notice, close);
+      close.focus();
+    }
+    function send() {
+      run(async () => {
+        if (!dialog.open || mounted !== ui) return;
+        const payload = {
+          id: row.id,
+          version: admin.clientVersion,
+          email: email.value.trim(),
+          page: page.value,
+        };
+        clearRecipient();
+        if (!canInvite(row))
+          return result('No queda tiempo para otra invitación', 'Actualiza la lista de clientes.');
+        result('Enviando invitación…', 'Espera la confirmación antes de intentar otro envío.');
+        try {
+          const sent = await api('invite', payload);
+          if (mounted !== ui || !dialog.open) return;
+          if (sent.ok !== true || !Number.isSafeInteger(sent.expires)) throw new Error();
+          result(
+            'Invitación enviada',
+            'El enlace privado de ' + row.alias + ' vence el ' + date(sent.expires) + '.',
+          );
+        } catch (error) {
+          // An upstream error might contain the recipient. Only expose local messages.
+          if (mounted !== ui) return;
+          if ([401, 403, 410].includes(error.status)) {
+            dialog.close();
+            throw Object.assign(new Error('Vuelve a iniciar sesión para verificar el acceso.'), {
+              status: error.status,
+            });
+          }
+          if (!dialog.open) return;
+          const message = {
+            400: 'Revisa el correo del destinatario y la página elegida.',
+            409: 'No se pudo confirmar la activación del enlace. Actualiza la lista de clientes.',
+            429: 'Espera unos minutos antes de solicitar otra invitación.',
+          }[error.status];
+          result(
+            'Envío sin confirmar',
+            message || 'Comprueba si se recibió el correo antes de volver a enviarlo.',
+          );
+        }
+      });
+    }
+    const review = submit('Revisar invitación');
+    const edit = action('Editar', () => {
+      preview.replaceChildren();
+      recipient.wrap.hidden = pageLabel.hidden = false;
+      email.readOnly = page.disabled = false;
+      notice.textContent = '';
+      actions.replaceChildren(review, close);
+      email.focus();
+    });
+    const confirm = action('Confirmar envío', send, '');
+    const editor = form('Invitación por correo', () => {
+      if (email.readOnly) return;
+      const [local, host] = email.value.trim().split('@');
+      if (
+        local.length > 64 ||
+        !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*$/i.test(local) ||
+        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host)
+      )
+        return invalid(email, 'Indica una sola dirección de correo válida.');
+      email.readOnly = page.disabled = true;
+      recipient.wrap.hidden = pageLabel.hidden = true;
+      // A disabled input can truncate the recipient or route on small screens.
+      preview.replaceChildren(
+        el('small', 'Destinatario'),
+        el('strong', email.value.trim()),
+        el('small', 'Página inicial'),
+        el('span', page.selectedOptions[0].textContent),
+      );
+      notice.textContent = 'Comprueba el destinatario y la página antes de enviar.';
+      actions.replaceChildren(confirm, edit, close);
+      edit.focus();
+    });
+    editor.method = 'dialog';
+    actions.append(review, close);
+    editor.append(
+      recipient.wrap,
+      pageLabel,
+      preview,
+      help(
+        'El enlace privado dura hasta 24 horas o hasta que venza el acceso. Se puede abrir hasta 5 veces, incluso en distintos dispositivos. Cada apertura requiere confirmación manual.',
+      ),
+      help('El envío reemplaza la invitación anterior y conserva el código habitual.'),
+      notice,
+      actions,
+    );
+    dialog.append(group('ad-stack', el('small', site.title), title), editor);
+    panel.append(dialog);
+    dialog.showModal();
+  }
   function clients() {
     const alias = field('Alias del cliente', 'alias', '', {
       placeholder: 'cliente-02',
@@ -705,6 +853,7 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
       const expired = row.expires * 1000 <= Date.now();
       const tag = !row.active ? 'Revocado' : expired ? 'Vencido' : 'Activo';
       const buttons = group('ad-actions');
+      if (canInvite(row)) buttons.append(inviteButton(row));
       if (canIssue) buttons.append(action('Renovar', () => change('renew', row)));
       if (row.active) buttons.append(action('Revocar', () => change('revoke', row), 'ad-danger'));
       panel.append(
@@ -726,18 +875,23 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
   }
   function reveal(result, name) {
     const code = el('code', result.code);
+    const row = admin.clients.find((client) => client.id === result.id);
+    const invitation = canInvite(row);
     const box = group(
       'ad-once',
       el('strong', 'Código nuevo de ' + name),
       help(
         'Se muestra una sola vez. Vence el ' +
           date(result.expires) +
-          '. Envíalo por un canal privado, separado del enlace.',
+          (invitation
+            ? '. Puedes invitar por correo sin compartir este código.'
+            : '. Envíalo por un canal privado, separado del enlace.'),
       ),
       code,
       group(
         'ad-actions',
-        action('Copiar código', () => copy(code, 'Código copiado.'), ''),
+        ...(invitation ? [inviteButton(row)] : []),
+        action('Copiar código', () => copy(code, 'Código copiado.'), invitation ? 'secondary' : ''),
         action('Ocultar código', () => {
           code.textContent = '';
           box.remove();

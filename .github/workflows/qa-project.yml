@@ -45,4 +45,6 @@ jobs:
           node test/admin-browser.mjs
           node test/account-browser.mjs
           node test/discovery-browser.mjs
+          node test/invitation-browser.mjs
+          node test/redeem-browser.mjs
           npm audit --omit=dev --audit-level=high

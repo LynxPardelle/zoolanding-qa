@@ -17,7 +17,15 @@ const files = { 'index.js': bundle.outputFiles[0].contents };
 await writeFile('.bundle/index.cjs', files['index.js']);
 const { handler } = await import('../.bundle/index.cjs');
 if (typeof handler !== 'function') throw Error('Invalid Lambda bundle');
-for (const file of ['web/app.js', 'web/index.html', 'web/qa.css', 'web/admin.js', 'web/admin.css'])
+for (const file of [
+  'web/app.js',
+  'web/index.html',
+  'web/qa.css',
+  'web/admin.js',
+  'web/admin.css',
+  'web/invite.html',
+  'web/invite.js',
+])
   files[file] = await readFile(file);
 const zip = zipSync(files, { level: 7, mtime: new Date(2020, 0, 1) });
 await writeFile('.bundle/service.zip', zip);
