@@ -1,6 +1,7 @@
 import { ensure } from './validation.mjs';
 
 const reportFields = ['page', 'target', 'kind', 'impact', 'actual', 'expected', 'width'];
+const publicFields = ['id', ...reportFields, 'createdAt', 'updatedAt', 'status', 'revision'];
 const statuses = ['new', 'doing', 'blocked', 'verify', 'done'];
 
 const moves = {
@@ -34,7 +35,8 @@ function plain(input, limit = 500) {
   const value = input.replaceAll('\r\n', '\n').normalize('NFC');
   const check = value.normalize('NFKC');
   ensure(
-    !/[\p{Cc}\p{Cf}\p{Cs}<>{}]/u.test(check.replaceAll('\n', '')) &&
+    !/(?:^|[^a-f0-9])(?:[a-f0-9][ -]?){43}[a-f0-9](?![a-f0-9])/iu.test(check) &&
+      !/[\p{Cc}\p{Cf}\p{Cs}<>{}]/u.test(check.replaceAll('\n', '')) &&
       !/(?:https?:|javascript:|data:|mailto:|\/\/|www\.|\b[\w-]+\.(?:com|org|net|io|mx|dev|app|test)\b|\S+@\S+|(?:\d[ .()-]*){10})/iu.test(
         check,
       ) &&
@@ -46,20 +48,61 @@ function plain(input, limit = 500) {
   return value.trim();
 }
 
+// Never project an arbitrary stored property to a reporter, including nested conversation metadata.
+function publicTicket(ticket) {
+  const invalid = 'No se pudo verificar la información del reporte.';
+  const result = {};
+  for (const field of publicFields) {
+    const value = ticket[field];
+    ensure(value == null || typeof value === 'string' || Number.isFinite(value), invalid, 503);
+    if (value !== undefined) result[field] = value;
+  }
+  if (ticket.clarifications) {
+    ensure(Array.isArray(ticket.clarifications), invalid, 503);
+    result.clarifications = ticket.clarifications.map((pair) => {
+      ensure(
+        typeof pair?.question === 'string' && (pair.answer === undefined || typeof pair.answer === 'string'),
+        invalid,
+        503,
+      );
+      return pair.answer === undefined
+        ? { question: pair.question }
+        : { question: pair.question, answer: pair.answer };
+    });
+  }
+  return result;
+}
+
 // Pure board operations. Persistence and requester isolation belong to the authenticated service.
 export class Board {
   #catalog = new Map();
   #cards = new Map();
   #receipts = new Map();
+  #last;
 
-  constructor(pages, stored = []) {
-    for (const { assignee, note, evidence, ...ticket } of stored)
-      this.#cards.set(ticket.id, { ticket, internal: { assignee, note, evidence } });
+  constructor(pages, stored = [], lastTicket = 0) {
+    const invalid = 'No se pudo verificar la numeración del tablero.';
+    ensure(Number.isInteger(lastTicket) && lastTicket >= 0 && lastTicket <= 999, invalid, 503);
+    this.#last = lastTicket;
+    for (const row of stored) {
+      const { id, assignee, note, evidence } = row;
+      ensure(
+        typeof id === 'string' && /^QA-\d{3}$/.test(id) && id !== 'QA-000' && !this.#cards.has(id),
+        invalid,
+        503,
+      );
+      this.#last = Math.max(this.#last, Number(id.slice(3)));
+      this.#cards.set(id, { ticket: publicTicket(row), internal: { assignee, note, evidence } });
+    }
     for (const page of pages) {
       const targets = new Set(page.targets.map((t) => t.id));
       ensure(!this.#catalog.has(page.id) && targets.size === page.targets.length, 'Catálogo duplicado.');
       this.#catalog.set(page.id, targets);
     }
+  }
+
+  get lastTicket() {
+    return this.#last;
   }
 
   list(owner) {
@@ -103,8 +146,8 @@ export class Board {
       );
       return structuredClone(receipt);
     }
-    ensure(this.#cards.size < 100, 'Llegaste al límite de 100 reportes de esta sesión.', 429);
-    const id = 'QA-' + String(this.#cards.size + 1).padStart(3, '0');
+    ensure(this.#cards.size < 100 && this.#last < 999, 'Llegaste al límite de reportes del tablero.', 429);
+    const id = 'QA-' + String(++this.#last).padStart(3, '0');
     const now = new Date().toISOString();
     const ticket = {
       id,

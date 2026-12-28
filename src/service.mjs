@@ -11,7 +11,25 @@ const cookie = (id, seconds) =>
   sessionName + '=' + id + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=' + seconds;
 const conflict = 'La tarea cambió. Actualiza antes de continuar.';
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
+const versionId = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const now = () => Math.floor(Date.now() / 1000);
+const windowSeconds = 30 * 24 * 60 * 60;
+const expired = 'Esta ronda de pruebas terminó. Contacta al equipo para solicitar otro espacio de revisión.';
+
+function authorized(member, stage) {
+  if (
+    member?.active !== true ||
+    !Number.isSafeInteger(member.ttl) ||
+    member.ttl <= now() ||
+    !['reporter', 'operator'].includes(member.role)
+  )
+    return false;
+  const { grantVersion } = member;
+  return (
+    (stage === 'development' && grantVersion === undefined) ||
+    (typeof grantVersion === 'string' && versionId.test(grantVersion))
+  );
+}
 
 export function createService({ store, auth, origin, stage }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
@@ -35,7 +53,7 @@ export function createService({ store, auth, origin, stage }) {
       const body = read ? { project: params.get('project') } : parseBody(raw);
       const { project, ...input } = body;
       const cat = resolveProject(project, stage);
-      ensure(cat, denied, 403);
+      ensure(cat && (stage !== 'testing' || project === 'zooberiah'), denied, 403);
       const { pk, pages } = cat;
       const matching = cookies
         .flatMap((row) => row.split(/;\s*/))
@@ -57,11 +75,7 @@ export function createService({ store, auth, origin, stage }) {
         const sub = await auth.login(input.username, input.password);
         ensure(sub, denied, 401);
         const member = await store.get({ pk, sk: 'MEMBER#' + sub });
-        ensure(
-          member?.active === true && member.ttl > now() && ['reporter', 'operator'].includes(member.role),
-          denied,
-          403,
-        );
+        ensure(authorized(member, stage), denied, 403);
         if (/^[a-f0-9]{64}$/.test(token)) await store.drop(sessionKey);
         const key = nonce(),
           csrf = nonce(),
@@ -73,6 +87,7 @@ export function createService({ store, auth, origin, stage }) {
           project,
           csrf,
           role: member.role,
+          ...(member.grantVersion && { grantVersion: member.grantVersion }),
           ttl,
         });
         return json({ role: member.role, csrf, expires: ttl * 1000 }, cookie(key, ttl - now()));
@@ -91,14 +106,27 @@ export function createService({ store, auth, origin, stage }) {
       const grant = { pk, sk: 'MEMBER#' + sub };
       const member = await store.get(grant);
       ensure(
-        member?.active === true &&
-          member.ttl > now() &&
-          member.role === role &&
-          ['reporter', 'operator'].includes(role),
+        authorized(member, stage) && member.role === role && member.grantVersion === session.grantVersion,
         denied,
         403,
       );
-      const current = (await store.get({ pk, sk: 'BOARD' })) || {
+      const key = { pk, sk: 'BOARD' };
+      let existing = await store.get(key);
+      if (stage === 'testing') {
+        // A permanent, content-free marker fences this namespace even after asynchronous TTL deletion.
+        const window = await store.get({ pk, sk: 'PILOT_WINDOW' });
+        if (!existing && window) existing = await store.get(key); // Concurrent first report.
+        if (window || existing)
+          ensure(
+            existing &&
+              Number.isSafeInteger(existing.ttl) &&
+              existing.ttl > now() &&
+              existing.ttl === window?.endsAt,
+            expired,
+            410,
+          );
+      }
+      const current = existing || {
         pk,
         sk: 'BOARD',
         tickets: [],
@@ -106,7 +134,7 @@ export function createService({ store, auth, origin, stage }) {
         receipts: {},
         version: 0,
       };
-      const board = new Board(pages, current.tickets);
+      const board = new Board(pages, current.tickets, current.lastTicket);
       const who = hash(pk + '#' + sub);
       const mine = (t) => current.owners[t.id] === who;
       if (read) {
@@ -118,7 +146,8 @@ export function createService({ store, auth, origin, stage }) {
           tickets,
           role,
           csrf: session.csrf,
-          expires: session.ttl * 1000,
+          expires: Math.min(session.ttl, member.ttl, current.ttl ?? Infinity) * 1000,
+          ...(stage === 'testing' && existing && { endsAt: current.ttl }),
           stage,
         });
       }
@@ -169,6 +198,11 @@ export function createService({ store, auth, origin, stage }) {
         }
       }
       current.tickets = board.list(true).map((t) => (t.page === 'intake' ? { ...t, width: null } : t));
+      current.lastTicket = board.lastTicket;
+      if (stage === 'testing') {
+        if (!existing) current.ttl = now() + windowSeconds;
+        ensure(current.ttl > now(), expired, 410);
+      }
       ensure(
         Buffer.byteLength(JSON.stringify(current)) < 330000,
         'Límite del piloto alcanzado. Contacta al equipo.',
@@ -181,6 +215,7 @@ export function createService({ store, auth, origin, stage }) {
         revision: result.revision,
         status: result.status,
         at: new Date().toISOString(),
+        ...(stage === 'testing' && { ttl: current.ttl }),
       });
       return json({ id: result.id, status: result.status });
     } catch (error) {

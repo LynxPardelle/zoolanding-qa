@@ -29,7 +29,7 @@ export async function handler(e) {
     return {
       statusCode: 200,
       headers: { ...headers, 'content-type': types[file.split('.')[1]] + '; charset=utf-8' },
-      body: readFileSync('web/' + file, 'utf8'),
+      body: readFileSync('web/' + file, 'utf8').replace('__QA_STAGE__', process.env.QA_STAGE),
     };
   }
   if (method === 'GET' && path === '/health')

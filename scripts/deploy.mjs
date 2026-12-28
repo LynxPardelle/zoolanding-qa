@@ -28,7 +28,12 @@ try {
   const live = await client.send(new GetFunctionConfigurationCommand({ FunctionName }));
   if (live.CodeSha256 !== digest) throw Error('live mismatch');
   const origin = live.Environment.Variables.QA_ORIGIN;
-  if (!/^https:\/\/[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/.test(origin)) throw Error('origin');
+  if (
+    stage === 'testing'
+      ? !/^https:\/\/[a-z][a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(origin) || origin !== process.env.QA_TEST_ORIGIN
+      : !/^https:\/\/[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/.test(origin)
+  )
+    throw Error('origin');
   for (const path of ['/health', '/report', '/board', '/app.js', '/qa.css', '/api/state?project=zooberiah']) {
     const r = await fetch(origin + path, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     console.log(path, r.status);

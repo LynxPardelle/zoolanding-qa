@@ -39,7 +39,7 @@ function validate(input, args) {
 }
 
 // Compare the selected positions in the board at reservation time. Reordering also fails closed.
-function boardGuard(TableName, pk, selection) {
+function boardGuard(TableName, pk, selection, ttl) {
   const values = { ':done': 'done' };
   const clauses = selection.map(({ index, id, revision }, n) => {
     values[':i' + n] = id;
@@ -47,11 +47,22 @@ function boardGuard(TableName, pk, selection) {
     const t = '#t[' + index + ']';
     return t + '.#i = :i' + n + ' AND ' + t + '.#r = :r' + n + ' AND ' + t + '.#s = :done';
   });
+  if (ttl != null) {
+    clauses.push('#ttl = :end AND #ttl > :now');
+    values[':end'] = ttl;
+    values[':now'] = Math.floor(Date.now() / 1000);
+  }
   return {
     TableName,
     Key: { pk, sk: 'BOARD' },
     ConditionExpression: clauses.join(' AND '),
-    ExpressionAttributeNames: { '#t': 'tickets', '#i': 'id', '#r': 'revision', '#s': 'status' },
+    ExpressionAttributeNames: {
+      '#t': 'tickets',
+      '#i': 'id',
+      '#r': 'revision',
+      '#s': 'status',
+      ...(ttl != null && { '#ttl': 'ttl' }),
+    },
     ExpressionAttributeValues: values,
   };
 }
@@ -78,6 +89,11 @@ export async function runDelivery(input, args, { store, apiKey, fetchImpl }) {
     Array.isArray(board?.tickets) && route?.active === true,
     'Board or active delivery mapping unavailable.',
   );
+  if (environment === 'testing')
+    check(
+      Number.isSafeInteger(board.ttl) && board.ttl > Math.floor(Date.now() / 1000),
+      'Testing window unavailable.',
+    );
   const selection = ids.map((id) => {
     const index = board.tickets.findIndex((row) => row?.id === id);
     check(
@@ -141,7 +157,7 @@ export async function runDelivery(input, args, { store, apiKey, fetchImpl }) {
   try {
     await store.reserve({
       TransactItems: [
-        { ConditionCheck: boardGuard(TableName, pk, selection) },
+        { ConditionCheck: boardGuard(TableName, pk, selection, board.ttl) },
         {
           ConditionCheck: {
             TableName,
