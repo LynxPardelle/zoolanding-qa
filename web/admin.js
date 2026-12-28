@@ -1,0 +1,506 @@
+let mounted;
+let session = 0;
+const identifier = '[a-zA-Z][a-zA-Z0-9_\\-]{0,63}';
+const types = [
+  ['text', 'Texto'],
+  ['link', 'Enlace'],
+  ['button', 'Botón'],
+  ['interaction-scope', 'Formulario'],
+];
+const validProject = (id) => typeof id === 'string' && /^[a-z][a-z0-9-]{0,49}$/.test(id);
+const publicPath = (path) =>
+  path.length <= 200 &&
+  (path === '/' || /^(?:\/[a-z][a-z0-9-]*)+$/.test(path)) &&
+  !/(?:^|[\/-])(?:login|logout|auth|admin|cuenta|account|password|contrasena|checkout|pagos?|payment|perfil|profile|oauth|signin|signup|registro|recuperar|sesion|private|privado|billing|acceso|callback|reset|dashboard|carrito)(?=$|[\/-])|[0-9]{8}|[0-9a-f]{24}/i.test(
+    path,
+  );
+const publicName = (text) =>
+  text.trim() &&
+  text.length <= 80 &&
+  !/[\p{Cc}\p{Cf}\p{Cs}<>@{}\\]|https?:|www\.|[a-f0-9]{40}|(?:\d[ .()-]*){9}/iu.test(text);
+const captionHint = 'Escribe un nombre breve sin enlaces, claves ni datos personales.';
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function group(cls, ...children) {
+  const div = el('div', null, cls);
+  div.append(...children);
+  return div;
+}
+function action(label, fn, cls = 'secondary') {
+  const node = el('button', label, cls);
+  node.type = 'button';
+  node.onclick = fn;
+  return node;
+}
+function field(label, name, value = '', properties = {}) {
+  const input = el('input');
+  Object.assign(input, { name, value, required: true, maxLength: 80 }, properties);
+  input.autocomplete = 'off';
+  input.oninput = () => input.setCustomValidity('');
+  const wrap = el('label', label);
+  wrap.append(input);
+  return { wrap, input };
+}
+function invalid(input, text) {
+  input.setCustomValidity(text);
+  input.reportValidity();
+}
+function form(label, save) {
+  const node = el('form');
+  node.autocomplete = 'off';
+  node.setAttribute('aria-label', label);
+  node.onsubmit = (event) => {
+    event.preventDefault();
+    save();
+  };
+  return node;
+}
+const help = (text) => el('p', text, 'ad-help');
+const submit = (text) => el('button', text);
+function switchProject(id) {
+  if (validProject(id)) location.assign('/board?project=' + encodeURIComponent(id));
+}
+function date(seconds) {
+  return (
+    new Intl.DateTimeFormat('es-MX', {
+      timeZone: 'America/Chicago',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(seconds * 1000)) + ' CT'
+  );
+}
+function landingLink(origin, domain, path) {
+  try {
+    const base = new URL(origin);
+    if (base.protocol !== 'https:' || base.origin !== origin || !publicPath(path)) return;
+    const url = new URL(path, base);
+    url.search = new URLSearchParams({ draftDomain: domain, qa: 'send' }).toString();
+    return url.href;
+  } catch {
+    return;
+  }
+}
+
+export function clearAdmin() {
+  session++;
+  mounted?.root.replaceChildren();
+  mounted = undefined;
+}
+
+export function mountAdmin({ root, admin, project, run, api, load }) {
+  const site = admin?.projects.find((row) => row.id === project);
+  if (!root || !site) {
+    clearAdmin();
+    return;
+  }
+  const generation = session;
+  const same = mounted?.root === root && mounted.project === project;
+  const previous = same ? mounted.mode : '';
+  const selected = same ? mounted.selected : undefined;
+  const panel = el('div', null, 'ad-panel');
+  panel.id = 'ad-settings';
+  const feedback = el('p', '', 'ad-feedback');
+  feedback.setAttribute('role', 'status');
+  const picker = el('select');
+  picker.setAttribute('aria-label', 'Cambiar de proyecto');
+  for (const row of admin.projects) {
+    picker.add(new Option(row.title + (row.enabled ? '' : ' · En pausa'), row.id));
+  }
+  picker.value = project;
+  picker.onchange = () => switchProject(picker.value);
+  const indicators = group(
+    'ad-current',
+    el('small', 'Proyecto'),
+    picker,
+    el('span', site.enabled ? 'Activo' : 'En pausa', 'ad-tag' + (site.enabled ? '' : ' ad-off')),
+  );
+  const buttons = new Map();
+  for (const [mode, label] of [
+    ['settings', 'Configuración'],
+    ['clients', 'Clientes'],
+    ['new', '+ Agregar sitio'],
+  ]) {
+    const button = action(label, () => show(ui.mode === mode ? '' : mode));
+    button.setAttribute('aria-controls', panel.id);
+    buttons.set(mode, button);
+  }
+  const ui = { root, project, show, reveal, tell, mode: '', selected };
+  mounted?.root.replaceChildren();
+  mounted = ui;
+  root.replaceChildren(group('ad-bar', indicators, group('ad-tools', ...buttons.values())), feedback, panel);
+  show(previous);
+
+  function tell(text) {
+    feedback.textContent = text;
+  }
+  function show(mode, id = ui.selected) {
+    ui.mode = mode;
+    ui.selected = id;
+    panel.replaceChildren();
+    panel.hidden = !mode;
+    tell('');
+    for (const [key, button] of buttons) button.setAttribute('aria-expanded', String(key === mode));
+    if (mode === 'settings') settings();
+    if (mode === 'new') siteEditor(true);
+    if (mode === 'clients') clients();
+  }
+  async function copy(node, done) {
+    try {
+      await navigator.clipboard.writeText(node.textContent);
+      tell(done);
+    } catch {
+      if (!node.isConnected) return;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      tell('El navegador bloqueó la copia. Copia el texto seleccionado manualmente.');
+    }
+  }
+  function active() {
+    return generation === session && mounted?.root === root && mounted.project === project;
+  }
+  function save(config, pageId) {
+    run(async () => {
+      const result = await api('configure', { config: JSON.stringify(config) });
+      if (!active()) return;
+      if (!config.id) return switchProject(result.project);
+      await load();
+      if (!active()) return;
+      mounted.show('settings', pageId);
+      mounted.tell('Configuración guardada.');
+    });
+  }
+  function siteEditor(create) {
+    const title = field('Nombre del sitio', 'title', create ? '' : site.title, {
+      placeholder: 'Mi proyecto',
+    });
+    const domain = field('Dominio', 'domain', create ? '' : site.domain, {
+      readOnly: !create,
+      placeholder: 'ejemplo.com',
+      maxLength: 253,
+      spellcheck: false,
+    });
+    const first = field('Nombre de la página inicial', 'pageTitle', 'Inicio');
+    const alias = field('Alias de la página', 'pageId', 'home', { pattern: identifier, maxLength: 64 });
+    const path = field('Ruta inicial', 'path', '/', { readOnly: true });
+    const editor = form(create ? 'Agregar sitio' : 'Editar sitio', () => {
+      const host = domain.input.value.trim().toLowerCase();
+      if (
+        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host) ||
+        /\.(?:localhost|internal|local|invalid)$/.test(host)
+      ) {
+        return invalid(domain.input, 'Usa solo el dominio, sin protocolo, ruta ni parámetros.');
+      }
+      if (!publicName(title.input.value)) return invalid(title.input, captionHint);
+      if (create && !publicName(first.input.value)) return invalid(first.input, captionHint);
+      if (create && alias.input.value === 'intake') return invalid(alias.input, 'Elige otro alias.');
+      const config = create
+        ? {
+            id: '',
+            version: 0,
+            enabled: true,
+            domain: host,
+            title: title.input.value.trim(),
+            pages: [{ id: alias.input.value, path: '/', title: first.input.value.trim(), controls: [] }],
+          }
+        : { ...site, title: title.input.value.trim() };
+      save(config);
+    });
+    editor.append(
+      el('h2', create ? 'Agregar sitio' : 'Datos del sitio'),
+      help(
+        create
+          ? 'Registra un dominio ya disponible en el entorno de pruebas. Podrás agregar controles después.'
+          : 'El dominio y el identificador del proyecto se conservan.',
+      ),
+      group('ad-fields', title.wrap, domain.wrap),
+    );
+    if (create) editor.append(group('ad-fields', first.wrap, alias.wrap, path.wrap));
+    editor.append(
+      group(
+        'ad-actions',
+        submit(create ? 'Crear proyecto' : 'Guardar nombre'),
+        action('Cancelar', () => show(create ? '' : 'settings')),
+      ),
+    );
+    panel.replaceChildren(editor);
+  }
+  function settings() {
+    const toggle = action(
+      site.enabled ? 'Pausar sitio' : 'Habilitar sitio',
+      () => {
+        if (site.enabled && !window.confirm('¿Pausar las revisiones de ' + site.domain + '?')) return;
+        save({ ...site, enabled: !site.enabled });
+      },
+      site.enabled ? 'ad-danger' : '',
+    );
+    panel.append(
+      group(
+        'ad-row',
+        group('ad-stack', el('h2', site.title), help(site.domain)),
+        group(
+          'ad-actions',
+          action('Editar sitio', () => siteEditor(false)),
+          toggle,
+        ),
+      ),
+    );
+    const list = group('ad-pages', el('small', 'Páginas · ' + site.pages.length + ' de 25'));
+    const editor = group('ad-editor');
+    const pageButtons = [];
+    function edit(page) {
+      ui.selected = page?.id;
+      pageButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(site.pages[i] === page)));
+      editor.replaceChildren();
+      pageEditor(editor, page);
+    }
+    for (const page of site.pages) {
+      const button = action('', () => edit(page), 'ad-page');
+      button.append(el('strong', page.title), el('span', page.path));
+      list.append(button);
+      pageButtons.push(button);
+    }
+    const add = action('+ Agregar página', () => edit());
+    add.disabled = site.pages.length >= 25;
+    list.append(add);
+    panel.append(group('ad-columns', list, editor));
+    edit(site.pages.find((p) => p.id === ui.selected) || site.pages[0]);
+  }
+  function pageEditor(editor, page) {
+    const url = page && landingLink(admin.landingOrigin, site.domain, page.path);
+    if (url && site.enabled) {
+      const link = el('a', url);
+      Object.assign(link, { href: url, target: '_blank', rel: 'noopener noreferrer' });
+      editor.append(
+        group(
+          'ad-link',
+          group('ad-stack', el('small', 'Enlace de revisión'), link),
+          action('Copiar enlace', () =>
+            copy(link, 'Enlace copiado. Comparte el código de acceso por separado.'),
+          ),
+        ),
+      );
+    }
+    const title = field('Nombre de página', 'pageTitle', page?.title, { placeholder: 'Servicios' });
+    const path = field('Ruta pública', 'path', page?.path, {
+      readOnly: !!page,
+      maxLength: 200,
+      placeholder: '/servicios',
+    });
+    const alias = field('Alias estable', 'pageId', page?.id, {
+      readOnly: !!page,
+      maxLength: 64,
+      pattern: identifier,
+      placeholder: 'servicios',
+    });
+    const rows = group('ad-rows');
+    const count = el('h3');
+    const add = action('+ Agregar control', () => appendControl());
+    const controls = [];
+    function updateCount() {
+      count.textContent = 'Controles · ' + controls.length + ' de 20';
+      add.disabled = controls.length >= 20;
+    }
+    function appendControl(control) {
+      if (controls.length >= 20) return;
+      const id = field('ID del control', 'controlId', control?.id, {
+        pattern: identifier,
+        readOnly: !!control,
+        maxLength: 64,
+        placeholder: 'botonEnviar',
+      });
+      const label = field('Nombre visible', 'controlLabel', control?.label, { placeholder: 'Enviar' });
+      const type = el('select');
+      type.name = 'controlType';
+      for (const [value, text] of types) type.add(new Option(text, value));
+      type.value = control?.type || 'text';
+      const choice = el('label', 'Tipo');
+      choice.append(type);
+      const current = { id: id.input, type, label: label.input };
+      const remove = action(
+        'Quitar',
+        () => {
+          if (control && !window.confirm('¿Quitar este control de los nuevos reportes?')) return;
+          controls.splice(controls.indexOf(current), 1);
+          row.remove();
+          updateCount();
+        },
+        'ad-danger',
+      );
+      const row = group('ad-control', id.wrap, choice, label.wrap, remove);
+      controls.push(current);
+      rows.append(row);
+      updateCount();
+      if (!control) id.input.focus();
+    }
+    const entry = form(page ? 'Editar página' : 'Agregar página', () => {
+      const id = alias.input.value;
+      const route = path.input.value.trim();
+      const others = site.pages.filter((p) => p !== page);
+      if (!publicName(title.input.value)) return invalid(title.input, captionHint);
+      if (!publicPath(route)) return invalid(path.input, 'Usa / o una ruta pública como /servicios.');
+      if (others.some((p) => p.path === route)) return invalid(path.input, 'La ruta ya está registrada.');
+      if (id === 'intake' || others.some((p) => p.id === id))
+        return invalid(alias.input, 'Elige otro alias.');
+      const next = { id, title: title.input.value.trim(), path: route, controls: [] };
+      const seen = new Set(['page']);
+      for (const c of controls) {
+        if (seen.has(c.id.value)) return invalid(c.id, 'Elige un identificador único.');
+        if (!publicName(c.label.value)) return invalid(c.label, captionHint);
+        seen.add(c.id.value);
+        next.controls.push({ id: c.id.value, type: c.type.value, label: c.label.value.trim() });
+      }
+      const pages = page ? site.pages.map((p) => (p === page ? next : p)) : [...site.pages, next];
+      save({ ...site, pages }, id);
+    });
+    entry.append(
+      el('h3', page ? 'Editar página' : 'Nueva página'),
+      group('ad-fields', title.wrap, path.wrap, alias.wrap),
+      help('Cada página se registra por su ruta pública. La ruta y el alias quedan fijos al guardar.'),
+      group('ad-row', count, add),
+      help(
+        'Los controles son opcionales. Sin ellos, el cliente puede comentar toda la página. Usa los ID del sitio para señalar elementos concretos.',
+      ),
+      rows,
+      group(
+        'ad-actions',
+        submit('Guardar página'),
+        action('Cancelar', () => show('settings')),
+      ),
+    );
+    editor.append(entry);
+    for (const control of page?.controls || []) appendControl(control);
+    updateCount();
+    if (!page) title.input.focus();
+  }
+  function clients() {
+    const alias = field('Alias del cliente', 'alias', '', {
+      placeholder: 'cliente-02',
+      minLength: 2,
+      maxLength: 31,
+      spellcheck: false,
+      pattern: '[a-z][a-z0-9]*(?:-[a-z0-9]+)*',
+      title: 'Usa letras minúsculas, números y guiones entre palabras.',
+    });
+    const days = field('Vigencia en días', 'days', '7', { type: 'number', min: 1, max: 14, step: 1 });
+    function change(actionName, row) {
+      const body = { action: actionName, version: admin.clientVersion };
+      if (row) body.id = row.id;
+      else body.alias = alias.input.value.trim();
+      if (actionName !== 'revoke') {
+        if (!days.input.reportValidity()) return;
+        body.days = days.input.valueAsNumber;
+      }
+      if (
+        row &&
+        !window.confirm(
+          actionName === 'renew'
+            ? '¿Generar un código nuevo para ' +
+                row.alias +
+                ' por ' +
+                body.days +
+                ' días? El anterior dejará de funcionar.'
+            : '¿Revocar el acceso de ' + row.alias + '? Su código dejará de funcionar.',
+        )
+      )
+        return;
+      run(async () => {
+        const result = await api('clients', body);
+        if (!active()) return;
+        await load();
+        if (!active()) return;
+        mounted.show('clients');
+        if (result.code) mounted.reveal(result, row?.alias || body.alias);
+        else mounted.tell('Acceso revocado.');
+      });
+    }
+    const create = form('Nuevo acceso', () => {
+      if (alias.input.value.length < 2 || /(?:\d-*){7}/.test(alias.input.value)) {
+        return invalid(alias.input, 'Usa un alias breve como cliente-02, sin datos personales.');
+      }
+      if (admin.clients.some((c) => c.alias === alias.input.value.trim()))
+        return invalid(alias.input, 'Ese alias ya está en uso.');
+      change('create');
+    });
+    const add = submit('Crear acceso');
+    const closed = !!admin.endsAt && admin.endsAt * 1000 <= Date.now();
+    const canIssue = site.enabled && !closed;
+    if (!canIssue) {
+      alias.input.disabled = days.input.disabled = add.disabled = true;
+      create.append(
+        help(
+          closed
+            ? 'Terminó la ronda de este sitio. Los accesos ya no se pueden renovar.'
+            : 'Activa el sitio en Configuración para crear o renovar accesos.',
+        ),
+      );
+    }
+    if (admin.clients.length >= 50) {
+      alias.input.disabled = add.disabled = true;
+      create.append(help('Ya hay 50 clientes. Puedes renovar o revocar los accesos de la lista.'));
+    }
+    create.append(
+      group('ad-create', alias.wrap, days.wrap, add),
+      help(
+        'Usa un alias sin datos personales, por ejemplo cliente-02. Elige de 1 a 14 días para altas y renovaciones.',
+      ),
+    );
+    panel.append(el('h2', 'Clientes de ' + site.title), create);
+    if (!admin.clients.length) panel.append(help('Este proyecto aún no tiene accesos de cliente.'));
+    for (const row of admin.clients) {
+      const expired = row.expires * 1000 <= Date.now();
+      const tag = !row.active ? 'Revocado' : expired ? 'Vencido' : 'Activo';
+      const buttons = group('ad-actions');
+      if (canIssue) buttons.append(action('Renovar', () => change('renew', row)));
+      if (row.active) buttons.append(action('Revocar', () => change('revoke', row), 'ad-danger'));
+      panel.append(
+        group(
+          'ad-client',
+          group(
+            'ad-stack',
+            group(
+              'ad-actions',
+              el('strong', row.alias),
+              el('span', tag, 'ad-tag' + (tag === 'Activo' ? '' : ' ad-off')),
+            ),
+            help((expired ? 'Venció el ' : 'Vence el ') + date(row.expires)),
+          ),
+          buttons,
+        ),
+      );
+    }
+  }
+  function reveal(result, name) {
+    const code = el('code', result.code);
+    const box = group(
+      'ad-once',
+      el('strong', 'Código nuevo de ' + name),
+      help(
+        'Se muestra una sola vez. Vence el ' +
+          date(result.expires) +
+          '. Envíalo por un canal privado, separado del enlace.',
+      ),
+      code,
+      group(
+        'ad-actions',
+        action('Copiar código', () => copy(code, 'Código copiado.'), ''),
+        action('Ocultar código', () => {
+          code.textContent = '';
+          box.remove();
+          tell('Código oculto. Para obtener otro, renueva el acceso.');
+          buttons.get('clients').focus();
+        }),
+      ),
+    );
+    box.tabIndex = -1;
+    panel.prepend(box);
+    box.focus();
+  }
+}

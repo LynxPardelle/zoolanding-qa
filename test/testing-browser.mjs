@@ -28,13 +28,18 @@ try {
       const url = new URL(req.url());
       if (url.origin !== origin) return route.abort();
       const name = url.pathname.slice(1);
-      if (['report', 'board', 'qa.css', 'app.js'].includes(name)) {
+      if (['report', 'board', 'qa.css', 'app.js', 'admin.css', 'admin.js'].includes(name)) {
         const file = name.includes('.') ? name : 'index.html';
         return route.fulfill({
           body: (await readFile('web/' + file, 'utf8')).replace('__QA_STAGE__', 'testing'),
           contentType:
-            { 'index.html': 'text/html', 'qa.css': 'text/css', 'app.js': 'text/javascript' }[file] +
-            '; charset=utf-8',
+            {
+              'index.html': 'text/html',
+              'qa.css': 'text/css',
+              'app.js': 'text/javascript',
+              'admin.js': 'text/javascript',
+              'admin.css': 'text/css',
+            }[file] + '; charset=utf-8',
         });
       }
       if (name === 'api/login') {

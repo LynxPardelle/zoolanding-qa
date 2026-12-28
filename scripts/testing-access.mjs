@@ -12,6 +12,8 @@ import {
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand, GetCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { resolveProject } from '../src/catalog.mjs';
+import { REGISTRY } from '../src/landings.mjs';
+import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 const Stage = 'testing',
   StackName = 'zoolanding-qa-testing';
@@ -26,7 +28,10 @@ function checkAlias(alias) {
 }
 export function credentials(code) {
   requireValue(typeof code === 'string' && /^[a-f0-9]{44}$/.test(code));
-  return { username: 'round-' + code.slice(0, 12), password: 'Az1!' + code.slice(12) };
+  return {
+    username: 'round-' + code.slice(0, 12),
+    password: 'Az1!' + code.slice(12),
+  };
 }
 export function vault(action, alias, item) {
   checkAlias(alias);
@@ -88,7 +93,10 @@ export async function accounts() {
   const db = DynamoDBDocumentClient.from(new DynamoDBClient(options));
   const pool = new CognitoIdentityProviderClient(options);
   const subject = (user) => user.UserAttributes?.find((a) => a.Name === 'sub')?.Value;
-  const keyFor = (code) => ({ UserPoolId, Username: credentials(code).username });
+  const keyFor = (code) => ({
+    UserPoolId,
+    Username: credentials(code).username,
+  });
   const member = (sub) => {
     requireValue(/^[a-f0-9-]{36}$/.test(sub));
     return { pk, sk: 'MEMBER#' + sub };
@@ -126,7 +134,7 @@ export async function accounts() {
       );
     await pool.send(new AdminDeleteUserCommand(key));
   }
-  async function issue(alias, role, seconds = 7 * 86400) {
+  async function issue(alias, role, seconds = 7 * 86400, manager = false) {
     checkAlias(alias);
     requireValue(
       ['reporter', 'operator'].includes(role) &&
@@ -135,7 +143,8 @@ export async function accounts() {
         seconds <= 14 * 86400,
     );
     const window = await get({ pk, sk: 'PILOT_WINDOW' });
-    const expires = Math.min(now() + seconds, window?.endsAt ?? Infinity);
+    requireValue(!manager || role === 'operator');
+    const expires = manager ? now() + seconds : Math.min(now() + seconds, window?.endsAt ?? Infinity);
     requireValue(expires > now() + 120);
     const code = randomBytes(22).toString('hex');
     const key = keyFor(code);
@@ -149,20 +158,69 @@ export async function accounts() {
     );
     try {
       await pool.send(
-        new AdminSetUserPasswordCommand({ ...key, Password: credentials(code).password, Permanent: true }),
+        new AdminSetUserPasswordCommand({
+          ...key,
+          Password: credentials(code).password,
+          Permanent: true,
+        }),
       );
       const user = await pool.send(new AdminGetUserCommand(key));
       requireValue(user.Enabled && user.UserStatus === 'CONFIRMED' && user.Username === key.Username);
       const Key = member(subject(user));
-      const Item = { ...Key, active: true, role, grantVersion: randomUUID(), ttl: expires };
-      await db.send(new PutCommand({ TableName, Item, ConditionExpression: 'attribute_not_exists(pk)' }));
+      const Item = {
+        ...Key,
+        active: true,
+        role,
+        grantVersion: randomUUID(),
+        ttl: expires,
+      };
+      await db.send(
+        new PutCommand({
+          TableName,
+          Item,
+          ConditionExpression: 'attribute_not_exists(pk)',
+        }),
+      );
       return item;
     } catch (error) {
       await pool.send(new AdminDeleteUserCommand(key));
       throw error;
     }
   }
+  async function issueManager() {
+    const registry = await get(REGISTRY);
+    requireValue(registry?.projects?.some((site) => site.id === 'zooberiah'));
+    const item = await issue('operator', 'operator', 14 * 86400, true);
+    try {
+      const { Key, grant } = await resolve(item);
+      await db.send(
+        new UpdateCommand({
+          TableName,
+          Key,
+          UpdateExpression: 'SET manageLandings = :yes',
+          ConditionExpression:
+            '#r = :role AND grantVersion = :version AND #a = :yes AND #t > :now AND attribute_not_exists(manageLandings)',
+          ExpressionAttributeNames: {
+            '#r': 'role',
+            '#t': 'ttl',
+            '#a': 'active',
+          },
+          ExpressionAttributeValues: {
+            ':yes': true,
+            ':version': grant.grantVersion,
+            ':role': 'operator',
+            ':now': now(),
+          },
+        }),
+      );
+      return item;
+    } catch (error) {
+      await revoke(item);
+      throw error;
+    }
+  }
   return {
+    issueManager,
     issue,
     resolve,
     revoke,
@@ -207,7 +265,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.argv[2] === 'revoke'
         ? 'Acceso revocado.'
         : 'Acceso preparado. Vence el ' +
-            new Date(expiry * 1000).toLocaleString('es-MX', { timeZone: 'America/Chicago' }) +
+            new Date(expiry * 1000).toLocaleString('es-MX', {
+              timeZone: 'America/Chicago',
+            }) +
             ' CT.',
     );
   } catch {

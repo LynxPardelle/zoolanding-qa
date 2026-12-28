@@ -1,3 +1,4 @@
+import { mountAdmin, clearAdmin } from './admin.js';
 const q = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const project = params.get('project') || 'zooberiah';
@@ -67,6 +68,9 @@ const context = (t) =>
   );
 function reset() {
   epoch++;
+  clearAdmin();
+  q('#admin').replaceChildren();
+  q('#admin').hidden = true;
   clearTimeout(timer);
   state = null;
   previous = nonce = undefined;
@@ -149,8 +153,8 @@ function showLogin() {
   q('#access').hidden = !testing;
   if (testing) {
     q('#intro').textContent =
-      'Entra para revisar ZooBeriah Systems. El equipo conservará los reportes de esta ronda durante un máximo de 30 días en el tablero.';
-    q('#login h1').textContent = 'Revisión de ZooBeriah Systems';
+      'Ingresa tu código privado. El equipo conservará los reportes de esta ronda durante un máximo de 30 días en el tablero.';
+    q('#login h1').textContent = 'Revisión del sitio';
   }
   q('#pilot').hidden = !local;
   if (local) q('#intro').textContent = 'Elige una de las dos cuentas del ensayo en desarrollo.';
@@ -210,7 +214,11 @@ async function load() {
       }),
     ),
   );
+  if (!owner || !state.admin) clearAdmin();
+  q('#admin').replaceChildren();
+  q('#admin').hidden = !owner || !state.admin;
   if (owner) {
+    if (state.admin) mountAdmin({ root: q('#admin'), admin: state.admin, project, run, api, load });
     select(
       q('#scope'),
       [['', 'Todas las páginas'], ...pages().map((p) => [p.id, p.title])],
@@ -338,7 +346,7 @@ function board() {
     (t) =>
       (!scope || t.page === scope) &&
       (!impact || t.impact === impact) &&
-      [t.id, t.assignee, t.expected, t.actual, targetOf(t).label].some((v) =>
+      [t.id, t.assignee, t.expected, t.actual, targetOf(t).label, t.clientAlias || ''].some((v) =>
         v.toLowerCase().includes(needle),
       ),
   );
@@ -359,6 +367,7 @@ function board() {
         top,
         el('span', pageOf(t).title + ' · ' + targetOf(t).label, 'origin'),
         el('strong', t.expected),
+        ...(t.clientAlias ? [el('span', 'Cliente · ' + t.clientAlias, 'by')] : []),
         el('span', labels[t.kind] + ' · ' + (t.assignee || 'Sin asignar'), 'by'),
       );
       lane.append(card);
@@ -374,6 +383,7 @@ function inspect(t) {
     question = q('#question');
   detail.replaceChildren(
     el('p', context(t) + ' · ' + format(t.updatedAt), 'origin'),
+    ...(t.clientAlias ? [el('strong', 'Cliente · ' + t.clientAlias)] : []),
     el('h3', 'Resultado esperado'),
     el('p', t.expected),
   );
