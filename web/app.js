@@ -799,8 +799,14 @@ channels.onmessage = init;
 window.addEventListener('hashchange', () => {
   if (!state || !/^#ticket=QA-\d{3}$/.test(location.hash)) return;
   const replying = Array.from(document.querySelectorAll('#mine textarea')).some((field) => field.value);
-  if (replying || document.querySelector('dialog[open]') || pending) {
-    message({ status: 409, message: 'Termina la operación actual y pulsa Actualizar para abrir el folio.' });
+  const editing = document.querySelector(
+    '#ad-settings:not([hidden]), #qa-alerts-panel:not([hidden]), #personal:not([hidden]), dialog[open]',
+  );
+  if (replying || editing || pending) {
+    message({
+      status: 409,
+      message: 'Termina tus cambios, cierra el editor y pulsa Actualizar para abrir el folio.',
+    });
     return;
   }
   run(load);
