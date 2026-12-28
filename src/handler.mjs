@@ -1,0 +1,55 @@
+import { readFileSync } from 'node:fs';
+import { createService } from './service.mjs';
+import { aws } from './aws.mjs';
+const service = createService(aws(process.env));
+const headers = {
+  'cache-control': 'no-store',
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+  'content-security-policy':
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'permissions-policy': 'microphone=(),camera=(),geolocation=()',
+  'x-robots-tag': 'noindex,nofollow',
+};
+const files = new Map([
+  ['/', 'index.html'],
+  ['/report', 'index.html'],
+  ['/board', 'index.html'],
+  ['/app.js', 'app.js'],
+  ['/qa.css', 'qa.css'],
+]);
+const types = { html: 'text/html', css: 'text/css', js: 'text/javascript' };
+export async function handler(e) {
+  const method = e.requestContext.http.method,
+    path = e.rawPath;
+  if ('https://' + e.requestContext.domainName !== process.env.QA_ORIGIN)
+    return { statusCode: 403, headers, body: '' };
+  if (method === 'GET' && files.has(path)) {
+    const file = files.get(path);
+    return {
+      statusCode: 200,
+      headers: { ...headers, 'content-type': types[file.split('.')[1]] + '; charset=utf-8' },
+      body: readFileSync('web/' + file, 'utf8'),
+    };
+  }
+  if (method === 'GET' && path === '/health')
+    return {
+      statusCode: 200,
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ service: 'zoolanding-qa', stage: process.env.QA_STAGE }),
+    };
+  if (path === '/favicon.ico') return { statusCode: 204, headers, body: '' };
+  if (!path.startsWith('/api/')) return { statusCode: 404, headers, body: '' };
+  return {
+    ...(await service({
+      method,
+      path,
+      headers: e.headers || {},
+      cookies: e.cookies || [],
+      raw: e.isBase64Encoded ? '' : e.body,
+      query: e.rawQueryString,
+      source: e.requestContext.http.sourceIp,
+    })),
+    headers: { ...headers, 'content-type': 'application/json; charset=utf-8' },
+  };
+}

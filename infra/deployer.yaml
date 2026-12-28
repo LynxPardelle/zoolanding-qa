@@ -1,0 +1,34 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Single environment release identity for an existing QA function
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [development, testing, production]
+  Source:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9_.-]+@[0-9]+/zoolanding-qa@[0-9]+'
+Resources:
+  Deployment:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${Source}:environment:${Stage}
+      Policies:
+        - PolicyName: update-only-qa
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [lambda:GetFunctionConfiguration, lambda:UpdateFunctionCode, lambda:PublishVersion]
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:zoolanding-qa-${Stage}
+Outputs:
+  DeployRole: {Value: !GetAtt Deployment.Arn}

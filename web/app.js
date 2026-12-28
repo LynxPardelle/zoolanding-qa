@@ -1,0 +1,449 @@
+const q = (s) => document.querySelector(s);
+const params = new URLSearchParams(location.search);
+const project = params.get('project') || 'zooberiah';
+const local = location.origin === 'http://127.0.0.1:4330';
+const labels = {
+  change: 'Cambio',
+  bug: 'Problema',
+  idea: 'Sugerencia',
+  low: 'Bajo',
+  medium: 'Medio',
+  high: 'Alto',
+};
+const states = {
+  new: 'Nuevo',
+  doing: 'En curso',
+  blocked: 'Bloqueado',
+  verify: 'En pruebas',
+  done: 'Verificado',
+};
+const moves = {
+  new: ['doing', 'blocked'],
+  doing: ['verify', 'blocked'],
+  blocked: ['doing'],
+  verify: ['done', 'doing', 'blocked'],
+  done: ['doing'],
+};
+const el = (tag, text, style) => {
+  const n = document.createElement(tag);
+  if (text != null) n.textContent = text;
+  if (style) n.className = style;
+  return n;
+};
+function button(text, callback, style) {
+  const n = el('button', text, style);
+  n.type = 'button';
+  n.onclick = callback;
+  return n;
+}
+function select(n, pairs, value) {
+  n.replaceChildren(...pairs.map(([id, label]) => new Option(label, id)));
+  if (pairs.some(([id]) => id === value)) n.value = value;
+}
+const capture = q('#capture'),
+  dialog = q('dialog'),
+  edit = q('#edit');
+const channels = new BroadcastChannel('qa-session');
+const width = Number(params.get('width') || window.innerWidth);
+const pages = () => state.pages;
+const pageOf = (t) => pages().find((p) => p.id === t.page);
+const targetOf = (t) => pageOf(t).targets.find((x) => x.id === t.target);
+const format = (d) =>
+  new Intl.DateTimeFormat('es-MX', {
+    timeZone: 'America/Chicago',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(d)) + ' CT';
+let state,
+  timer,
+  pending = false,
+  nonce,
+  previous,
+  epoch = 0;
+const context = (t) =>
+  [pageOf(t).title, targetOf(t).label, t.width ? t.width + ' px' : 'Solicitud confirmada', state.stage].join(
+    ' · ',
+  );
+function reset() {
+  epoch++;
+  clearTimeout(timer);
+  state = null;
+  previous = nonce = undefined;
+  dialog.close();
+  edit.reset();
+  capture.reset();
+  q('#identity').reset();
+  for (const id of [
+    '#controls',
+    '#receipt',
+    '#confirm',
+    '#mine',
+    '#detail',
+    '#question',
+    '#board',
+    '#alert',
+    '#issue',
+    '#count',
+  ])
+    q(id).replaceChildren();
+  q('#search').value = q('#impact').value = '';
+  q('#login').hidden = q('#report').hidden = q('#review').hidden = q('#confirm').hidden = true;
+  capture.hidden = false;
+}
+async function api(path, body, key) {
+  const opt = {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    mode: 'same-origin',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+  };
+  if (body) {
+    opt.method = 'POST';
+    opt.headers = { 'content-type': 'application/json' };
+    if (state) opt.headers['x-qa-csrf'] = state.csrf;
+    if (key) opt.headers['idempotency-key'] = key;
+    opt.body = JSON.stringify({ ...body, project });
+  }
+  const response = await fetch('/api/' + path + (body ? '' : '?project=' + encodeURIComponent(project)), opt);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw Object.assign(new Error(data.error || 'No se pudo completar la operación.'), {
+      status: response.status,
+    });
+  return data;
+}
+function message(error) {
+  const n = dialog.open ? q('#issue') : q('#alert');
+  n.textContent = error.status
+    ? error.message
+    : 'No hubo respuesta. Comprueba la conexión y vuelve a intentarlo.';
+  n.scrollIntoView({ block: 'nearest' });
+}
+async function run(fn) {
+  if (pending) return;
+  pending = true;
+  q('#loading').hidden = false;
+  q('#alert').textContent = q('#issue').textContent = '';
+  try {
+    await fn();
+  } catch (error) {
+    if (state && [401, 403].includes(error.status)) {
+      reset();
+      showLogin();
+    }
+    message(error);
+  } finally {
+    pending = false;
+    q('#loading').hidden = true;
+  }
+}
+function showLogin() {
+  q('#login').hidden = false;
+  q('#identity').hidden = local;
+  q('#pilot').hidden = !local;
+  if (local) q('#intro').textContent = 'Elige una de las dos cuentas del ensayo en desarrollo.';
+}
+function validRoute() {
+  return (
+    [...params.keys()].every(
+      (k) => ['project', 'page', 'target', 'width'].includes(k) && params.getAll(k).length === 1,
+    ) &&
+    /^[a-z0-9-]{1,50}$/.test(project) &&
+    Number.isInteger(width) &&
+    width >= 200 &&
+    width <= 10000
+  );
+}
+async function load() {
+  const runId = ++epoch;
+  let result;
+  try {
+    result = await api('state');
+  } catch (e) {
+    if (runId !== epoch) return;
+    if (e.status === 401) {
+      reset();
+      showLogin();
+      return;
+    }
+    throw e;
+  }
+  if (runId !== epoch) return;
+  if (state && state.csrf !== result.csrf) reset();
+  const initial = !state;
+  state = result;
+  clearTimeout(timer);
+  timer = setTimeout(
+    () => {
+      reset();
+      showLogin();
+    },
+    Math.max(0, state.expires - Date.now()),
+  );
+  const owner = state.role === 'operator';
+  q('#login').hidden = true;
+  q('#review').hidden = !owner;
+  q('#report').hidden = owner;
+  for (const node of document.querySelectorAll('.project'))
+    node.textContent = state.title + ' · ' + state.stage;
+  q('#controls').replaceChildren(
+    button('Actualizar', () => run(load), 'secondary'),
+    button('Salir', () =>
+      run(async () => {
+        await api('logout', {});
+        reset();
+        channels.postMessage('refresh');
+        showLogin();
+      }),
+    ),
+  );
+  if (owner) {
+    select(
+      q('#scope'),
+      [['', 'Todas las páginas'], ...pages().map((p) => [p.id, p.title])],
+      q('#scope').value,
+    );
+    board();
+    return;
+  }
+  if (initial) {
+    const p = pages().find((p) => p.id === (params.get('page') || pages()[0].id));
+    const target = params.get('target') || 'page';
+    if (!p || !p.targets.some((t) => t.id === target)) {
+      capture.hidden = true;
+      throw Object.assign(new Error('La página o el elemento no pertenece al catálogo del proyecto.'), {
+        status: 400,
+      });
+    }
+    select(
+      q('#page'),
+      pages().map((p) => [p.id, p.title]),
+      p.id,
+    );
+    targets(target);
+  }
+  reports();
+}
+function targets(id) {
+  const p = pages().find((p) => p.id === q('#page').value);
+  select(
+    q('#target'),
+    p.targets.map((t) => [t.id, t.kind + ' · ' + t.label]),
+    id,
+  );
+  q('#context').textContent = [state.title, p.path, width + ' px', state.stage].join(' · ');
+}
+function reports() {
+  const mine = q('#mine');
+  mine.replaceChildren();
+  for (const t of state.tickets.slice().reverse()) {
+    const item = el('article');
+    item.append(
+      el('strong', t.id + ' · ' + states[t.status]),
+      el('p', context(t), 'origin'),
+      el('p', t.expected),
+    );
+    for (const pair of t.clarifications || []) {
+      item.append(el('strong', pair.question));
+      if (pair.answer) item.append(el('p', pair.answer));
+      else {
+        const label = el('label', 'Tu respuesta'),
+          text = el('textarea');
+        text.maxLength = 500;
+        label.append(text);
+        item.append(
+          label,
+          button('Enviar respuesta', () =>
+            run(async () => {
+              await api('answer', { id: t.id, revision: t.revision, answer: text.value });
+              await load();
+            }),
+          ),
+        );
+      }
+    }
+    mine.append(item);
+  }
+  if (!state.tickets.length) mine.append(el('p', 'Aquí aparecerá el avance de tus solicitudes.', 'fine'));
+}
+capture.onsubmit = (e) => {
+  e.preventDefault();
+  if (pending) return;
+  const input = { ...Object.fromEntries(new FormData(capture)), width };
+  if (previous !== JSON.stringify(input)) {
+    nonce = crypto.randomUUID();
+    previous = JSON.stringify(input);
+  }
+  const pane = q('#confirm');
+  pane.replaceChildren(
+    el('h2', 'Revisa tu solicitud'),
+    el('p', context(input)),
+    el('strong', labels[input.kind] + ' · Impacto ' + labels[input.impact]),
+    el('p', input.expected),
+    el('p', input.actual),
+    button('Enviar reporte', () =>
+      run(async () => {
+        const receipt = await api('report', input, nonce);
+        previous = nonce = undefined;
+        pane.hidden = true;
+        capture.hidden = false;
+        capture.elements.expected.value = capture.elements.actual.value = '';
+        q('#receipt').textContent = receipt.id + ' · Reporte recibido';
+        await load();
+        window.scrollTo(0, 0);
+      }),
+    ),
+    button(
+      'Editar',
+      () => {
+        pane.hidden = true;
+        capture.hidden = false;
+      },
+      'secondary',
+    ),
+  );
+  q('#receipt').textContent = '';
+  capture.hidden = true;
+  pane.hidden = false;
+  window.scrollTo(0, 0);
+};
+function board() {
+  const needle = q('#search').value.trim().toLowerCase(),
+    scope = q('#scope').value,
+    impact = q('#impact').value;
+  const rows = state.tickets.filter(
+    (t) =>
+      (!scope || t.page === scope) &&
+      (!impact || t.impact === impact) &&
+      [t.id, t.assignee, t.expected, t.actual, targetOf(t).label].some((v) =>
+        v.toLowerCase().includes(needle),
+      ),
+  );
+  q('#count').textContent = rows.length + ' de ' + state.tickets.length + ' tareas';
+  const lanes = q('#board');
+  lanes.replaceChildren();
+  for (const [key, label] of Object.entries(states)) {
+    const group = rows.filter((t) => t.status === key).reverse(),
+      lane = el('section', null, 'lane ' + key);
+    const title = el('h2', label);
+    title.append(el('span', String(group.length)));
+    lane.append(title);
+    for (const t of group) {
+      const card = button('', () => inspect(t), 'task'),
+        top = el('span', t.id, 'top');
+      top.append(el('span', labels[t.impact], t.impact));
+      card.append(
+        top,
+        el('span', pageOf(t).title + ' · ' + targetOf(t).label, 'origin'),
+        el('strong', t.expected),
+        el('span', labels[t.kind] + ' · ' + (t.assignee || 'Sin asignar'), 'by'),
+      );
+      lane.append(card);
+    }
+    lanes.append(lane);
+  }
+}
+function inspect(t) {
+  const history = t.clarifications || [],
+    waiting = !!history.length && !history.at(-1).answer;
+  q('#ticket').textContent = t.id + ' · ' + labels[t.kind];
+  const detail = q('#detail'),
+    question = q('#question');
+  detail.replaceChildren(
+    el('p', context(t) + ' · ' + format(t.updatedAt), 'origin'),
+    el('h3', 'Resultado esperado'),
+    el('p', t.expected),
+  );
+  if (t.actual) detail.append(el('strong', 'Resultado actual'), el('p', t.actual));
+  for (const row of history)
+    detail.append(el('strong', row.question), el('p', row.answer || 'Esperando respuesta'));
+  question.replaceChildren();
+  const text = el('textarea');
+  text.maxLength = 500;
+  if (t.page !== 'intake' && t.status !== 'done' && !waiting && history.length < 5) {
+    const details = el('details'),
+      label = el('label', 'Pregunta visible para el cliente');
+    label.append(text);
+    details.append(
+      el('summary', 'Pedir un dato al cliente'),
+      label,
+      button('Enviar pregunta', () =>
+        run(async () => {
+          if (['status', 'assignee', 'note', 'evidence'].some((k) => edit.elements[k].value !== t[k]))
+            throw Object.assign(new Error('Guarda los cambios internos antes de preguntar.'), {
+              status: 400,
+            });
+          await api('ask', { id: t.id, revision: t.revision, question: text.value });
+          dialog.close();
+          await load();
+        }),
+      ),
+    );
+    question.append(details);
+  }
+  select(
+    q('#status'),
+    [t.status, ...(waiting ? [] : moves[t.status])].map((k) => [k, states[k]]),
+  );
+  for (const id of ['assignee', 'note', 'evidence']) edit.elements[id].value = t[id];
+  q('#help').textContent = waiting
+    ? 'Hay una pregunta pendiente.'
+    : 'Solo el equipo ve estos campos. Para verificar, registra responsable, solución y evidencia.';
+  q('#issue').textContent = '';
+  edit.onsubmit = (e) => {
+    e.preventDefault();
+    run(async () => {
+      if (text.value.trim())
+        throw Object.assign(new Error('Envía o borra la pregunta primero.'), { status: 400 });
+      await api('update', { id: t.id, revision: t.revision, ...Object.fromEntries(new FormData(edit)) });
+      dialog.close();
+      await load();
+    });
+  };
+  dialog.showModal();
+  dialog.scrollTop = 0;
+}
+function login(input) {
+  return run(async () => {
+    await api('login', input);
+    reset();
+    channels.postMessage('refresh');
+    await load();
+  });
+}
+q('#identity').onsubmit = (e) => {
+  e.preventDefault();
+  login(Object.fromEntries(new FormData(e.target)));
+  e.target.reset();
+};
+for (const role of ['reporter', 'operator']) q('#' + role).onclick = () => login({ role });
+q('#page').onchange = () => targets('page');
+for (const id of ['#search', '#scope', '#impact']) q(id).oninput = board;
+q('#dismiss').onclick = () => {
+  if (!pending) dialog.close();
+};
+dialog.oncancel = (e) => {
+  if (pending) e.preventDefault();
+};
+dialog.onclose = () => {
+  edit.reset();
+  edit.onsubmit = null;
+  q('#question').replaceChildren();
+  q('#detail').replaceChildren();
+};
+function init() {
+  reset();
+  if (!validRoute()) {
+    q('#loading').hidden = true;
+    q('#alert').textContent = 'Enlace de revisión inválido.';
+    return;
+  }
+  run(load);
+}
+channels.onmessage = init;
+window.addEventListener('pagehide', reset);
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) init();
+});
+init();

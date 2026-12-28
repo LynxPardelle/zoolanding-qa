@@ -1,0 +1,45 @@
+import { visit } from 'jsonc-parser';
+import { createHash, randomBytes } from 'node:crypto';
+export class Refusal extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+export function ensure(ok, message = 'Revisa la solicitud.', status = 400) {
+  if (!ok) throw new Refusal(status, message);
+}
+export function exact(value, fields) {
+  ensure(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Object.keys(value).length === fields.length &&
+      fields.every((k) => Object.hasOwn(value, k)),
+  );
+}
+export const nonce = () => randomBytes(32).toString('hex');
+export const hash = (value) => createHash('sha256').update(value).digest('hex');
+export const denied = 'Acceso no disponible. Revisa tu sesión y el proyecto.';
+export function parseBody(raw) {
+  ensure(typeof raw === 'string' && Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
+  try {
+    const obj = JSON.parse(raw);
+    const names = new Set();
+    visit(raw, {
+      onObjectProperty(name) {
+        if (names.has(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) throw Error();
+        names.add(name);
+      },
+    });
+    ensure(
+      obj &&
+        typeof obj === 'object' &&
+        !Array.isArray(obj) &&
+        Object.values(obj).every((v) => typeof v === 'string' || typeof v === 'number'),
+    );
+    return obj;
+  } catch {
+    throw new Refusal(400, 'Formato incorrecto.');
+  }
+}
