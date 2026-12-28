@@ -16,6 +16,8 @@ const files = new Map([
   ['/report', 'index.html'],
   ['/board', 'index.html'],
   ['/app.js', 'app.js'],
+  ['/admin.js', 'admin.js'],
+  ['/admin.css', 'admin.css'],
   ['/qa.css', 'qa.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', js: 'text/javascript' };
@@ -40,16 +42,17 @@ export async function handler(e) {
     };
   if (path === '/favicon.ico') return { statusCode: 204, headers, body: '' };
   if (!path.startsWith('/api/')) return { statusCode: 404, headers, body: '' };
+  const response = await service({
+    method,
+    path,
+    headers: e.headers || {},
+    cookies: e.cookies || [],
+    raw: e.isBase64Encoded ? '' : e.body,
+    query: e.rawQueryString,
+    source: e.requestContext.http.sourceIp,
+  });
   return {
-    ...(await service({
-      method,
-      path,
-      headers: e.headers || {},
-      cookies: e.cookies || [],
-      raw: e.isBase64Encoded ? '' : e.body,
-      query: e.rawQueryString,
-      source: e.requestContext.http.sourceIp,
-    })),
-    headers: { ...headers, 'content-type': 'application/json; charset=utf-8' },
+    ...response,
+    headers: { ...headers, ...response.headers, 'content-type': 'application/json; charset=utf-8' },
   };
 }

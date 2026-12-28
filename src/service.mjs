@@ -1,4 +1,6 @@
 import { Board } from './board.mjs';
+import { REGISTRY, rootPk, configure, compiled, publicLanding } from './landings.mjs';
+import { lookupClient, changeClient, publicClients } from './clients.mjs';
 import { hash, nonce, ensure, exact, denied, parseBody, Refusal } from './validation.mjs';
 import { resolveProject } from './catalog.mjs';
 const sessionName = '__Host-qa';
@@ -33,7 +35,24 @@ function authorized(member, stage) {
 
 export function createService({ store, auth, origin, stage }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
+    let landingHeaders;
     try {
+      const testing = stage === 'testing';
+      const registry = testing ? await store.get(REGISTRY) : undefined;
+      if (method === 'GET' && path === '/api/landing') {
+        ensure(testing && registry, denied, 404);
+        if (
+          registry.landingOrigin &&
+          headers.origin === registry.landingOrigin &&
+          !headers.authorization &&
+          !cookies.length
+        )
+          landingHeaders = {
+            'access-control-allow-origin': registry.landingOrigin,
+            vary: 'Origin',
+          };
+        return await publicLanding(store, registry, headers, query, cookies);
+      }
       const read = method === 'GET' && path === '/api/state';
       ensure(read || method === 'POST', denied, 405);
       if (!read) {
@@ -50,16 +69,20 @@ export function createService({ store, auth, origin, stage }) {
       }
       const params = new URLSearchParams(query);
       if (read) ensure(params.size === 1 && params.has('project'));
-      const body = read ? { project: params.get('project') } : parseBody(raw);
+      const body = read
+        ? { project: params.get('project') }
+        : parseBody(raw, path === '/api/configure' ? 120000 : 12288);
       const { project, ...input } = body;
-      const cat = resolveProject(project, stage);
-      ensure(cat && (stage !== 'testing' || project === 'zooberiah'), denied, 403);
+      const site = registry?.projects.find((p) => p.id === project);
+      const cat = registry ? site && compiled(site) : resolveProject(project, stage);
+      ensure(cat, denied, 403);
       const { pk, pages } = cat;
       const matching = cookies
         .flatMap((row) => row.split(/;\s*/))
         .filter((v) => v.startsWith(sessionName + '='));
       const token = matching.length === 1 ? matching[0].slice(sessionName.length + 1) : '';
       const sessionKey = { pk: 'SESSION#' + hash(token), sk: 'AUTH' };
+      const rosterKey = { pk, sk: 'ROSTER' };
       if (path === '/api/login') {
         exact(input, ['username', 'password']);
         ensure(
@@ -72,10 +95,34 @@ export function createService({ store, auth, origin, stage }) {
           401,
         );
         await store.limit('LOGIN#' + hash(source), 20);
-        const sub = await auth.login(input.username, input.password);
+        const client = site
+          ? lookupClient(await store.get(rosterKey), input.username, input.password)
+          : undefined;
+        const sub = client?.sub ?? (await auth.login(input.username, input.password));
         ensure(sub, denied, 401);
-        const member = await store.get({ pk, sk: 'MEMBER#' + sub });
+        const sk = 'MEMBER#' + sub;
+        const root = site && !client ? await store.get({ pk: rootPk, sk }) : null;
+        const manager = !!(
+          root?.manageLandings === true &&
+          root.role === 'operator' &&
+          authorized(root, stage)
+        );
+        const member = manager ? root : await store.get({ pk, sk });
         ensure(authorized(member, stage), denied, 403);
+        if (client)
+          ensure(
+            member.webOnly === true &&
+              member.role === 'reporter' &&
+              member.grantVersion === client.grantVersion,
+            denied,
+            403,
+          );
+        else ensure(!member.webOnly, denied, 403);
+        ensure(
+          !site || site.enabled || member.role === 'operator',
+          'El equipo pausó el acceso a esta landing.',
+          403,
+        );
         if (/^[a-f0-9]{64}$/.test(token)) await store.drop(sessionKey);
         const key = nonce(),
           csrf = nonce(),
@@ -86,6 +133,7 @@ export function createService({ store, auth, origin, stage }) {
           sub,
           project,
           csrf,
+          ...(manager && { manager: true }),
           role: member.role,
           ...(member.grantVersion && { grantVersion: member.grantVersion }),
           ttl,
@@ -94,7 +142,8 @@ export function createService({ store, auth, origin, stage }) {
       }
       ensure(/^[a-f0-9]{64}$/.test(token), denied, 401);
       const session = await store.get(sessionKey);
-      ensure(session && session.ttl > now() && session.project === project, denied, 401);
+      const manager = !!(site && session?.manager === true && session.role === 'operator');
+      ensure(session && session.ttl > now() && (manager || session.project === project), denied, 401);
       if (!read) ensure(headers['x-qa-csrf'] === session.csrf, denied, 403);
       if (path === '/api/logout') {
         exact(input, []);
@@ -103,25 +152,97 @@ export function createService({ store, auth, origin, stage }) {
       }
       const { sub, role } = session,
         operator = role === 'operator';
-      const grant = { pk, sk: 'MEMBER#' + sub };
+      const grant = { pk: manager ? rootPk : pk, sk: 'MEMBER#' + sub };
       const member = await store.get(grant);
       ensure(
-        authorized(member, stage) && member.role === role && member.grantVersion === session.grantVersion,
+        authorized(member, stage) &&
+          member.role === role &&
+          member.grantVersion === session.grantVersion &&
+          (!manager || member.manageLandings === true),
         denied,
         403,
       );
+      ensure(!site || site.enabled || operator, 'El equipo pausó el acceso a esta landing.', 403);
+      const isAdminAction = ['/api/configure', '/api/clients'].includes(path);
+      const who = hash(pk + '#' + sub);
+      const window = testing ? await store.get({ pk, sk: 'PILOT_WINDOW' }) : null;
+      if (isAdminAction) {
+        ensure(manager, denied, 403);
+        await store.limit('ADMIN#' + hash(sub), 24);
+        const audit = {
+          actor: who,
+          at: new Date().toISOString(),
+          ttl: now() + 30 * 86400,
+        };
+        if (path === '/api/configure') {
+          exact(input, ['config']);
+          const next = configure(registry, input.config, project);
+          await store.manage({
+            session,
+            grant,
+            registry,
+            nextRegistry: next.registry,
+            event: {
+              ...audit,
+              action: 'configure',
+              project: next.site.id,
+              version: next.site.version,
+            },
+          });
+          return json({ project: next.site.id });
+        }
+        const { action, version, ...args } = input;
+        exact(args, action === 'create' ? ['alias', 'days'] : action === 'renew' ? ['id', 'days'] : ['id']);
+        if (action !== 'revoke') ensure(site.enabled, 'Primero activa el QA de esta landing.', 409);
+        const roster = (await store.get(rosterKey)) || {
+          ...rosterKey,
+          version: 0,
+          clients: [],
+        };
+        ensure(version === roster.version, conflict, 409);
+        const changed = changeClient({
+          roster,
+          pk,
+          action,
+          ...args,
+          endsAt: window?.endsAt,
+        });
+        const prior = roster.clients.find((client) => client.id === changed.id);
+        await store.manage({
+          session,
+          grant,
+          registry,
+          roster: changed.roster,
+          member: changed.member,
+          prior,
+          window,
+          event: {
+            ...audit,
+            action,
+            project,
+            client: changed.id,
+            version: changed.roster.version,
+          },
+        });
+        return json({
+          id: changed.id,
+          expires: changed.member.ttl,
+          ...(changed.code && { code: changed.code }),
+        });
+      }
       const key = { pk, sk: 'BOARD' };
       let existing = await store.get(key);
       if (stage === 'testing') {
         // A permanent, content-free marker fences this namespace even after asynchronous TTL deletion.
-        const window = await store.get({ pk, sk: 'PILOT_WINDOW' });
-        if (!existing && window) existing = await store.get(key); // Concurrent first report.
-        if (window || existing)
+        const round = window || (existing ? await store.get({ pk, sk: 'PILOT_WINDOW' }) : null);
+        if (!existing && round) existing = await store.get(key);
+        if (manager && read && round?.endsAt <= now()) existing = undefined;
+        else if (round || existing)
           ensure(
             existing &&
               Number.isSafeInteger(existing.ttl) &&
               existing.ttl > now() &&
-              existing.ttl === window?.endsAt,
+              existing.ttl === round?.endsAt,
             expired,
             410,
           );
@@ -135,12 +256,29 @@ export function createService({ store, auth, origin, stage }) {
         version: 0,
       };
       const board = new Board(pages, current.tickets, current.lastTicket);
-      const who = hash(pk + '#' + sub);
       const mine = (t) => current.owners[t.id] === who;
       if (read) {
         const tickets = board.list(operator).filter((t) => operator || mine(t));
+        let admin;
+        if (manager) {
+          const roster = await store.get(rosterKey);
+          const clients = publicClients(roster);
+          const aliases = new Map(roster?.clients.map((c) => [hash(pk + '#' + c.sub), c.alias]));
+          for (const t of tickets) {
+            const alias = aliases.get(current.owners[t.id]);
+            if (alias) t.clientAlias = alias;
+          }
+          admin = {
+            projects: registry.projects,
+            clients,
+            clientVersion: roster?.version ?? 0,
+            landingOrigin: registry.landingOrigin,
+            endsAt: window?.endsAt,
+          };
+        }
         return json({
           project,
+          ...(admin && { admin }),
           title: cat.title,
           pages: pages.filter((p) => operator || p.id !== 'intake'),
           tickets,
@@ -208,20 +346,27 @@ export function createService({ store, auth, origin, stage }) {
         'Límite del piloto alcanzado. Contacta al equipo.',
         409,
       );
-      await store.save(current, session, grant, {
-        actor: who,
-        action: path.slice(5),
-        ticket: result.id,
-        revision: result.revision,
-        status: result.status,
-        at: new Date().toISOString(),
-        ...(stage === 'testing' && { ttl: current.ttl }),
-      });
+      await store.save(
+        current,
+        session,
+        grant,
+        {
+          actor: who,
+          action: path.slice(5),
+          ticket: result.id,
+          revision: result.revision,
+          status: result.status,
+          at: new Date().toISOString(),
+          ...(stage === 'testing' && { ttl: current.ttl }),
+        },
+        registry?.version,
+      );
       return json({ id: result.id, status: result.status });
     } catch (error) {
       const known = error instanceof Refusal;
       const collision = error?.name === 'TransactionCanceledException';
       return {
+        ...(landingHeaders && { headers: landingHeaders }),
         statusCode: known ? error.status : collision ? 409 : 503,
         body: JSON.stringify({
           error: known ? error.message : collision ? conflict : 'Servicio temporalmente no disponible.',

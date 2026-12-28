@@ -4,9 +4,15 @@ The public [home](https://test.zoolandingpage.com.mx/?draftDomain=zooberiahsyste
 
 ## Release
 
-Promote the QA implementation with pull requests through development then testing. Provision the dedicated stack as described in [operations](operations.md), supplying TestingZone and TestingPortalHost for the delegated public zone in testing. Set the protected testing environment variable QA_TEST_ORIGIN to the ApiOrigin stack output. The template creates an ACM DNS validated certificate, a regional HTTPS API mapping and a Route 53 alias specifically for the test portal. Execute the deployment workflow on testing. The testing gateway's default hostname is disabled. Confirm health, headers, no anonymous board access and the workflow digest. Activate the independent public SSR TEST release only after verifying its candidate manifest and rollback ID. Never set either private admin approval. Other sites and the production build must not expose the launcher.
+Promote the QA implementation with pull requests through development then testing. Provision the dedicated stack as described in [operations](operations.md), supplying TestingZone and TestingPortalHost for the delegated public zone in testing. Set the protected testing environment variable QA_TEST_ORIGIN to the ApiOrigin stack output. The template creates an ACM DNS validated certificate, a regional HTTPS API mapping and a Route 53 alias specifically for the test portal. Execute the deployment workflow on testing. The testing gateway's default hostname is disabled. Confirm health, headers, no anonymous board access and the workflow digest. Activate the independent public SSR TEST release only after verifying its candidate manifest and rollback ID. Never set either private admin approval. Unregistered sites and the production build must not expose the launcher.
 
 ## Private accounts
+
+Use [browser administration](administration.md) for site enrollment and client access, including renewal, pause and revocation. Use the portable operator provisioner there for administrative recovery. Neither client administration nor code entry needs Windows. Renewing an existing alias retains its history. Older codes in a local vault become invalid when a client is renewed online.
+
+## Legacy local provisioning
+
+These commands are for legacy accounts outside the managed roster. Do not use this procedure to create or rotate dashboard clients.
 
 Use Node 24, installed dependencies, PowerShell 7 and a trusted Windows profile with an approved AWS identity scoped to the testing pool, table and CloudFormation outputs. Run the commands from this repository. Each alias is a local non-personal label, separate from the server login.
 
