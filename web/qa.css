@@ -204,6 +204,66 @@ label :is(select, input, textarea) {
 #receipt {
   font-weight: 650;
 }
+.qa-pin {
+  display: grid;
+  grid-template-columns: clamp(64px, 21%, 100px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 12px;
+  border-radius: 10px;
+  background: #f2f6fa;
+  color: #274968;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.qa-pin > span {
+  display: grid;
+  gap: 3px;
+}
+.qa-pin strong {
+  font-size: 15px;
+}
+.qa-pin a,
+.qa-pin button.secondary {
+  width: fit-content;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 0;
+  color: var(--green);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  background: transparent;
+}
+.qa-pin a:hover,
+.qa-pin button.secondary:hover {
+  color: #043f39;
+}
+.qa-pin svg {
+  display: block;
+  width: 100%;
+  fill: white;
+  stroke: #6d8ba7;
+  stroke-width: 2;
+}
+.qa-pin path {
+  stroke-dasharray: 4 3;
+}
+.qa-pin circle {
+  stroke: white;
+  fill: #be3c20;
+  stroke-width: 2.5;
+}
+.qa-pin.compact {
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 6px;
+  padding: 6px;
+  font-size: 13px;
+}
+.qa-pin.compact circle {
+  r: 10px;
+}
 #mine article {
   border-top: 1px solid var(--edge);
   padding: 16px 0;

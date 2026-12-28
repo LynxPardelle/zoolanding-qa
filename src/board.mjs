@@ -1,6 +1,8 @@
 import { ensure } from './validation.mjs';
 
 const reportFields = ['page', 'target', 'kind', 'impact', 'actual', 'expected', 'width'];
+const pinFields = ['pinX', 'pinY', 'pinWidth', 'pinHeight'];
+const markedFields = [...reportFields, ...pinFields];
 const publicFields = ['id', ...reportFields, 'createdAt', 'updatedAt', 'status', 'revision'];
 const statuses = ['new', 'doing', 'blocked', 'verify', 'done'];
 
@@ -29,13 +31,33 @@ function choice(input, options) {
   return option;
 }
 
+// Coordinates are in ten-thousandths of the original page or selected control.
+function readPin(input, status) {
+  if (!pinFields.some((k) => Object.hasOwn(input ?? {}, k))) return;
+  const { pinX, pinY, pinWidth, pinHeight } = input;
+  ensure(
+    pinFields.every((k) => Object.hasOwn(input, k) && Number.isInteger(input[k])) &&
+      pinX >= 0 &&
+      pinX <= 10000 &&
+      pinY >= 0 &&
+      pinY <= 10000 &&
+      pinWidth >= 1 &&
+      pinWidth <= 10000 &&
+      pinHeight >= 1 &&
+      pinHeight <= 200000,
+    'Revisa el punto marcado y las dimensiones del área.',
+    status,
+  );
+  return { pinX, pinY, pinWidth, pinHeight };
+}
+
 // A guard against common accidental disclosures in synthetic copy, not a detector for all private data.
 function plain(input, limit = 500) {
   ensure(typeof input === 'string' && input.length <= limit, 'Usa texto de hasta ' + limit + ' caracteres.');
   const value = input.replaceAll('\r\n', '\n').normalize('NFC');
   const check = value.normalize('NFKC');
   ensure(
-    !/(?:^|[^a-f0-9])(?:[a-f0-9][ -]?){43}[a-f0-9](?![a-f0-9])/iu.test(check) &&
+    !/(?:^|[^a-f0-9])(?:[a-f0-9][ -]?){43}(?:(?:[a-f0-9][ -]?){20})?[a-f0-9](?![a-f0-9])/iu.test(check) &&
       !/[\p{Cc}\p{Cf}\p{Cs}<>{}]/u.test(check.replaceAll('\n', '')) &&
       !/(?:https?:|javascript:|data:|mailto:|\/\/|www\.|\b[\w-]+\.(?:com|org|net|io|mx|dev|app|test)\b|\S+@\S+|(?:\d[ .()-]*){10})/iu.test(
         check,
@@ -51,7 +73,7 @@ function plain(input, limit = 500) {
 // Never project an arbitrary stored property to a reporter, including nested conversation metadata.
 function publicTicket(ticket) {
   const invalid = 'No se pudo verificar la información del reporte.';
-  const result = {};
+  const result = { ...readPin(ticket, 503) };
   for (const field of publicFields) {
     const value = ticket[field];
     ensure(value == null || typeof value === 'string' || Number.isFinite(value), invalid, 503);
@@ -112,7 +134,8 @@ export class Board {
   }
 
   report(input, key) {
-    exact(input, reportFields);
+    const pin = readPin(input, 400);
+    exact(input, pin ? markedFields : reportFields);
     ensure(
       typeof key === 'string' &&
         /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(key),
@@ -131,6 +154,7 @@ export class Board {
       page,
       target,
       width,
+      ...pin,
       kind: choice(input.kind, ['change', 'bug', 'idea']),
       impact: choice(input.impact, ['low', 'medium', 'high']),
       actual: plain(input.actual),
@@ -140,7 +164,7 @@ export class Board {
     const receipt = this.#receipts.get(key.toLowerCase());
     if (receipt) {
       ensure(
-        reportFields.every((k) => receipt[k] === fields[k]),
+        markedFields.every((k) => receipt[k] === fields[k]),
         'Este envío ya tiene otro contenido.',
         409,
       );

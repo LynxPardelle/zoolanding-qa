@@ -50,6 +50,142 @@ const capture = q('#capture'),
   edit = q('#edit');
 const channels = new BroadcastChannel('qa-session');
 const width = Number(params.get('width') || window.innerWidth);
+const pinNames = ['pinX', 'pinY', 'pinWidth', 'pinHeight'];
+const pinSlot = el('div');
+pinSlot.hidden = true;
+q('#context').after(pinSlot);
+let selection;
+function validPin(t) {
+  return (
+    pinNames.every((k) => Number.isInteger(t[k])) &&
+    t.pinX >= 0 &&
+    t.pinX <= 10000 &&
+    t.pinY >= 0 &&
+    t.pinY <= 10000 &&
+    t.pinWidth >= 1 &&
+    t.pinWidth <= 10000 &&
+    t.pinHeight >= 1 &&
+    t.pinHeight <= 200000
+  );
+}
+function readPin() {
+  if (!pinNames.some((k) => params.has(k))) return;
+  if (location.pathname !== '/report' || !pinNames.every((k) => /^\d{1,6}$/.test(params.get(k) ?? '')))
+    return null;
+  const values = Object.fromEntries(pinNames.map((k) => [k, Number(params.get(k))]));
+  return validPin(values) ? values : null;
+}
+
+function forgetPin() {
+  selection = undefined;
+  pinSlot.replaceChildren();
+  pinSlot.hidden = true;
+  if (!pinNames.some((k) => params.has(k))) return;
+  const url = new URL(location.href);
+  for (const name of pinNames) {
+    params.delete(name);
+    url.searchParams.delete(name);
+  }
+  history.replaceState(history.state, '', url);
+}
+
+function pinLink(t) {
+  const admin = state.admin;
+  const site = admin?.projects.find((p) => p.id === project && p.enabled);
+  const page = site?.pages.find((p) => p.id === t.page && p.path === pageOf(t).path);
+  if (
+    !testing ||
+    state.stage !== 'testing' ||
+    !page ||
+    (state.project && state.project !== project) ||
+    !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(t.target) ||
+    (t.target !== 'page' && !page.controls.some((c) => c.id === t.target)) ||
+    !/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}$/.test(site.domain) ||
+    !(page.path === '/' || /^(?:\/[a-z][a-z0-9-]*)+$/.test(page.path))
+  )
+    return;
+  try {
+    // The destination comes only from the current testing registry, never the ticket or query.
+    const url = new URL(admin.landingOrigin);
+    if (url.protocol !== 'https:' || url.origin !== admin.landingOrigin || url.port) return;
+    url.pathname = page.path;
+    url.search = new URLSearchParams({ draftDomain: site.domain, qa: 'send' });
+    url.hash = 'pin=' + [t.target, ...pinNames.map((k) => t[k])].join(',');
+    const link = el('a', 'Ver punto en la página');
+    link.href = url.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  } catch {
+    return;
+  }
+}
+
+function pinDiagram(t) {
+  const draw = (tag, attrs) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    return node;
+  };
+  const svg = draw('svg', { viewBox: '-10 -10 120 84', 'aria-hidden': 'true' });
+  const cx = t.pinX / 100,
+    cy = (t.pinY / 10000) * 64;
+  svg.append(
+    draw('rect', { width: 100, height: 64, rx: 3 }),
+    draw('path', { d: 'M0 ' + cy + 'H100 M' + cx + ' 0V64' }),
+    draw('circle', { cx, cy, r: 7 }),
+  );
+  return svg;
+}
+
+function pinSummary(t, mode) {
+  if (!validPin(t)) return [];
+  const compact = mode === 'card';
+  const box = el('span', null, compact ? 'qa-pin compact' : 'qa-pin');
+  const text = el('span');
+  const x = t.pinX / 100 + ' %',
+    y = t.pinY / 100 + ' %';
+  if (compact) text.textContent = 'X ' + x + ' · Y ' + y;
+  else {
+    text.append(
+      el('strong', t.target === 'page' ? 'Punto en la página' : 'Punto en «' + targetOf(t).label + '»'),
+      el('span', x + ' desde la izquierda · ' + y + ' desde arriba'),
+      el('span', 'Área original de ' + t.pinWidth + ' × ' + t.pinHeight + ' px'),
+    );
+    if (mode === 'detail') {
+      const link = pinLink(t);
+      if (link) text.append(link);
+    }
+    if (mode === 'capture')
+      text.append(
+        button(
+          'Quitar punto',
+          () => {
+            forgetPin();
+            q('#target').focus();
+          },
+          'secondary',
+        ),
+      );
+  }
+  box.append(pinDiagram(t), text);
+  return [box];
+}
+
+function currentPin() {
+  if (!selection) return;
+  const page = pages().find((p) => p.id === q('#page').value);
+  if (
+    page?.id === selection.page &&
+    page.path === selection.path &&
+    q('#target').value === selection.target &&
+    page.targets.some((t) => t.id === selection.target)
+  )
+    return selection.pin;
+  forgetPin();
+  q('#confirm').hidden = true;
+  capture.hidden = false;
+}
 const pages = () => state.pages;
 const pageOf = (t) => pages().find((p) => p.id === t.page) ?? { title: 'Página anterior', targets: [] };
 const targetOf = (t) => pageOf(t).targets.find((x) => x.id === t.target) ?? { label: 'Elemento anterior' };
@@ -80,6 +216,9 @@ function reset() {
   dialog.close();
   edit.reset();
   capture.reset();
+  selection = undefined;
+  pinSlot.replaceChildren();
+  pinSlot.hidden = true;
   q('#identity').reset();
   q('#personal').hidden = true;
   passwordForm.reset();
@@ -174,8 +313,9 @@ function showLogin() {
 function validRoute() {
   return (
     [...params.keys()].every(
-      (k) => ['project', 'page', 'target', 'width'].includes(k) && params.getAll(k).length === 1,
+      (k) => ['project', 'page', 'target', 'width', ...pinNames].includes(k) && params.getAll(k).length === 1,
     ) &&
+    readPin() !== null &&
     /^[a-z0-9-]{1,50}$/.test(project) &&
     Number.isInteger(width) &&
     width >= 200 &&
@@ -261,6 +401,7 @@ async function load() {
     const p = pages().find((p) => p.id === (params.get('page') || pages()[0].id));
     const target = params.get('target') || 'page';
     if (!p || !p.targets.some((t) => t.id === target)) {
+      forgetPin();
       select(
         q('#page'),
         pages().map((v) => [v.id, v.title]),
@@ -280,7 +421,14 @@ async function load() {
       p.id,
     );
     targets(target);
+    const pin = readPin();
+    if (pin) {
+      selection = { page: p.id, path: p.path, target, pin };
+      pinSlot.replaceChildren(...pinSummary({ page: p.id, target, ...pin }, 'capture'));
+      pinSlot.hidden = false;
+    }
   }
+  currentPin();
   reports();
   if (testing && result.endsAt)
     q('#expiry').textContent = 'La ronda de revisión termina el ' + format(result.endsAt * 1000) + '.';
@@ -302,6 +450,7 @@ function reports() {
     item.append(
       el('strong', t.id + ' · ' + states[t.status]),
       el('p', context(t), 'origin'),
+      ...pinSummary(t),
       el('p', t.expected),
     );
     for (const pair of t.clarifications || []) {
@@ -330,7 +479,7 @@ function reports() {
 capture.onsubmit = (e) => {
   e.preventDefault();
   if (pending) return;
-  const input = { ...Object.fromEntries(new FormData(capture)), width };
+  const input = { ...Object.fromEntries(new FormData(capture)), width, ...currentPin() };
   if (previous !== JSON.stringify(input)) {
     nonce = crypto.randomUUID();
     previous = JSON.stringify(input);
@@ -339,6 +488,7 @@ capture.onsubmit = (e) => {
   pane.replaceChildren(
     el('h2', 'Revisa tu solicitud'),
     el('p', context(input)),
+    ...pinSummary(input),
     el('strong', labels[input.kind] + ' · Impacto ' + labels[input.impact]),
     el('p', input.expected),
     el('p', input.actual),
@@ -346,6 +496,7 @@ capture.onsubmit = (e) => {
       run(async () => {
         const receipt = await api('report', input, nonce);
         previous = nonce = undefined;
+        forgetPin();
         pane.hidden = true;
         capture.hidden = false;
         capture.elements.expected.value = capture.elements.actual.value = '';
@@ -396,6 +547,7 @@ function board() {
       card.append(
         top,
         el('span', pageOf(t).title + ' · ' + targetOf(t).label, 'origin'),
+        ...pinSummary(t, 'card'),
         el('strong', t.expected),
         ...(t.clientAlias ? [el('span', 'Cliente · ' + t.clientAlias, 'by')] : []),
         el('span', labels[t.kind] + ' · ' + (t.assignee || 'Sin asignar'), 'by'),
@@ -413,6 +565,7 @@ function inspect(t) {
     question = q('#question');
   detail.replaceChildren(
     el('p', context(t) + ' · ' + format(t.updatedAt), 'origin'),
+    ...pinSummary(t, 'detail'),
     ...(t.clientAlias ? [el('strong', 'Cliente · ' + t.clientAlias)] : []),
     el('h3', 'Resultado esperado'),
     el('p', t.expected),
@@ -525,7 +678,11 @@ passwordForm.onsubmit = (e) => {
   });
 };
 for (const role of ['reporter', 'operator']) q('#' + role).onclick = () => login({ role });
-q('#page').onchange = () => targets('page');
+q('#page').onchange = () => {
+  forgetPin();
+  targets('page');
+};
+q('#target').onchange = forgetPin;
 for (const id of ['#search', '#scope', '#impact']) q(id).oninput = board;
 q('#dismiss').onclick = () => {
   if (!pending) dialog.close();

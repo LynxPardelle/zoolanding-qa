@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createService } from '../src/service.mjs';
-import { adminTransaction, boardTransaction } from '../src/aws.mjs';
+import { adminTransaction, boardTransaction, acceptTransaction } from '../src/aws.mjs';
 import { resolveProject } from '../src/catalog.mjs';
 import { REGISTRY, rootPk } from '../src/landings.mjs';
 import { credentials } from '../scripts/testing-access.mjs';
@@ -22,7 +22,7 @@ const report = {
 const internal = { assignee: 'Equipo B', note: 'Revisión interna', evidence: 'Vista móvil verificada' };
 const seconds = () => Math.floor(Date.now() / 1000);
 
-function fixture(stage = 'development') {
+function fixture(stage = 'development', send) {
   const rows = new Map();
   const counters = new Map();
   const events = [];
@@ -48,6 +48,16 @@ function fixture(stage = 'development') {
       const count = counters.get(bucket) ?? 0;
       if (count >= max) throw new Refusal(429, 'Límite de prueba.');
       counters.set(bucket, count + 1);
+    },
+    async accept(options) {
+      const { TransactItems } = acceptTransaction('fixture', options);
+      const update = TransactItems.find((item) => item.Update).Update;
+      const entry = rows.get(key(update.Key));
+      assert.equal(update.ExpressionAttributeValues[':max'], 5);
+      assert.ok(entry.uses < 5);
+      entry.uses++;
+      await this.put(options.session);
+      if (options.previous) await this.drop(options.previous);
     },
     async manage(options) {
       const { session, grant, registry, roster, member, prior, window, event } = options;
@@ -115,7 +125,7 @@ function fixture(stage = 'development') {
   grant('ops', 'operator');
   grant('one', 'reporter', 'example');
   grant('ops', 'operator', 'example');
-  const api = createService({ store, auth, origin, stage });
+  const api = createService({ store, auth, origin, stage, send });
 
   async function call(name, user, input = {}, options = {}) {
     const { code = 200, headers, ...rest } = options;
@@ -578,8 +588,8 @@ const landing = {
 const create = { action: 'create', alias: 'Cliente-01', days: 7, version: 0 };
 const config = (site) => ({ config: JSON.stringify(site) });
 
-async function administration() {
-  const f = fixture('testing');
+async function administration(send) {
+  const f = fixture('testing', send);
   await f.store.put({ ...REGISTRY, landingOrigin, projects: [landing], version: 1 });
   const managerGrant = f.grant('admin', 'operator');
   managerGrant.manageLandings = true;
@@ -803,4 +813,117 @@ test('access cannot outlive the testing window, and administrators can revoke bu
   assert.deepEqual(state.tickets, []);
   await call('clients', manager, { action: 'renew', id: access.id, days: 2, version: 1 }, { code: 410 });
   await call('clients', manager, { action: 'revoke', id: access.id, version: 1 });
+});
+
+async function invitations() {
+  const mails = [];
+  const f = await administration(async (mail) => {
+    if (f.fail) throw Error();
+    mails.push(mail);
+  });
+  const { store, manager, call, api } = f;
+  const access = await call('clients', manager, create);
+  const args = { page: 'contact', version: 1, id: access.id, email: 'recipient@example.invalid' };
+  const send = (edits = {}, code = 200, user = manager) =>
+    call('invite', user, { ...args, ...edits }, { code });
+  await send({}, 503);
+  const catalog = await store.get(REGISTRY);
+  await store.put({ ...catalog, invitations: true, version: 2 });
+  const open = async (index = 0, code = 200, headers = {}, previous) => {
+    const entry = new URL(mails[index].url).hash.slice(1);
+    const response = await api({
+      method: 'POST',
+      path: '/api/open-invite',
+      raw: JSON.stringify({ entry }),
+      source: 'local',
+      cookies: previous ? [previous.cookie] : [],
+      headers: { origin, 'content-type': 'application/json', ...headers },
+    });
+    assert.equal(response.statusCode, code);
+    assert.ok(!response.body.includes(entry));
+    if (code !== 200) {
+      assert.ok(!response.cookies);
+      return;
+    }
+    assert.deepEqual(JSON.parse(response.body), {
+      target: landingOrigin + '/contacto?draftDomain=example.test&qa=send',
+    });
+    const cookie = response.cookies[0].split(';')[0];
+    const state = await call('state', { cookie });
+    assert.equal(state.role, 'reporter');
+    assert.ok(!state.admin && state.expires <= Date.now() + 1800000);
+    return { cookie, csrf: state.csrf };
+  };
+  return Object.assign(f, { send, open, args, mails, access });
+}
+
+test('manager only, current roster, no email or private link in audit, explicit same-origin five-use opening', async () => {
+  const { call, manager, send, open, mails, events, login, post, list, client, access, args } =
+    await invitations();
+  assert.equal((await call('state', manager)).admin.invitations, true);
+  await send({}, 403, await login('ops'));
+  await send({}, 403, await client(access));
+  await send({ version: 2 }, 409);
+  await send({ page: 'unknown' }, 400);
+  await send({ id: randomUUID() }, 409);
+  await send({ email: 'a@example.invalid\nBcc:other' }, 400);
+  await send({ extra: 'test' }, 400);
+  assert.equal(mails.length, 0);
+  const data = await send();
+  assert.deepEqual(Object.keys(data).sort(), ['expires', 'ok']);
+  assert.ok(data.expires <= seconds() + 86400 && data.expires > seconds() + 86350);
+  const entry = new URL(mails[0].url).hash.slice(1);
+  assert.ok(![entry, args.email, access.code].some((value) => JSON.stringify(events).includes(value)));
+  await open(0, 403, { origin: 'https://other.invalid' });
+  const user = await open();
+  await post(user, { ...report, expected: 'contenido ' + entry }, randomUUID(), 400);
+  const ticket = await post(user);
+  assert.equal((await list(await client(access)))[0].id, ticket.id);
+  for (let n = 1; n < 5; n++) await open();
+  await open(0, 403);
+  assert.equal((await list(user)).length, 1);
+});
+
+test('a replacement invalidates earlier invitations and sessions, rotation invalidates both and preserves code independence', async () => {
+  const { send, open, call, manager, args, access, client } = await invitations();
+  await send();
+  const user = await open();
+  await send();
+  await send({}, 429);
+  await open(0, 403);
+  await call('state', user, {}, { code: 403 });
+  const next = await open(1);
+  await client(access);
+  await call('clients', manager, { action: 'renew', id: args.id, version: 1, days: 1 });
+  await open(1, 403);
+  await call('state', next, {}, { code: 403 });
+});
+
+test('provider failure preserves previous link, explicit revocation invalidates it', async () => {
+  const f = await invitations();
+  await f.send();
+  f.fail = true;
+  await f.send({}, 502);
+  const user = await f.open();
+  await f.call('clients', f.manager, { action: 'revoke', id: f.args.id, version: 1 });
+  await f.open(0, 403);
+  await f.call('state', user, {}, { code: 403 });
+});
+
+test('pausing a landing blocks use, session replacement deletes previous login, and the deadline bounds access', async () => {
+  const { send, store, call, manager, first, open, client, access, post } = await invitations();
+  await post(await client(access));
+  const board = await store.get({ pk: first.pk, sk: 'BOARD' });
+  const endsAt = seconds() + 900;
+  await store.put({ ...board, ttl: endsAt });
+  await store.put({ pk: first.pk, sk: 'PILOT_WINDOW', endsAt });
+  assert.equal((await send()).expires, endsAt);
+  const original = await client(access);
+  const invited = await open(0, 200, {}, original);
+  await call('state', original, {}, { code: 401 });
+  assert.ok((await call('state', invited)).expires <= endsAt * 1000);
+  await call('configure', manager, config({ ...landing, enabled: false }));
+  await open(0, 403);
+  await send({}, 409);
+  await call('state', invited, {}, { code: 403 });
 });

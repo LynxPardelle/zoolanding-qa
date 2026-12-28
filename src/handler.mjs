@@ -15,6 +15,8 @@ const files = new Map([
   ['/', 'index.html'],
   ['/report', 'index.html'],
   ['/board', 'index.html'],
+  ['/invite', 'invite.html'],
+  ['/invite.js', 'invite.js'],
   ['/app.js', 'app.js'],
   ['/admin.js', 'admin.js'],
   ['/admin.css', 'admin.css'],
@@ -26,6 +28,8 @@ export async function handler(e) {
     path = e.rawPath;
   if ('https://' + e.requestContext.domainName !== process.env.QA_ORIGIN)
     return { statusCode: 403, headers, body: '' };
+  if ((path === '/invite' || path === '/invite.js') && process.env.QA_STAGE !== 'testing')
+    return { statusCode: 404, headers, body: '' };
   if (method === 'GET' && files.has(path)) {
     const file = files.get(path);
     return {

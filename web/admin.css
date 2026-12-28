@@ -204,6 +204,66 @@
   border-radius: 8px;
   user-select: all;
 }
+#admin .ad-invitation {
+  margin: auto;
+  width: min(530px, calc(100% - 24px));
+  height: auto;
+  max-height: calc(100dvh - 24px);
+  border-radius: 18px;
+  padding: clamp(16px, 3vw, 28px);
+  box-shadow: 0 20px 70px #09242240;
+  color: var(--ad-ink);
+  overflow-y: auto;
+}
+#admin .ad-invitation[open] {
+  display: grid;
+  gap: 16px;
+}
+#admin .ad-invitation :is(input, select) {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+#admin .ad-invitation-review:not(:empty) {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--ad-tint);
+  overflow-wrap: anywhere;
+}
+#admin .ad-invitation-review:empty {
+  display: none;
+}
+#admin .ad-invitation form [role='status'] {
+  color: var(--ad-ink);
+  font-weight: 650;
+}
+#admin .ad-invitation > button {
+  justify-self: start;
+}
+@media (max-width: 520px), (max-height: 680px) {
+  #admin .ad-invitation[open] {
+    gap: 10px;
+    padding: 14px;
+  }
+  #admin .ad-invitation form {
+    gap: 9px;
+  }
+  #admin .ad-invitation h2 {
+    font-size: 20px;
+    line-height: 1.2;
+  }
+  #admin .ad-invitation .ad-help {
+    line-height: 1.35;
+  }
+  #admin .ad-invitation .ad-actions {
+    gap: 6px;
+  }
+  #admin .ad-invitation button {
+    padding: 8px;
+    font-size: 14px;
+  }
+}
 #admin .ad-discovery {
   margin: auto;
   width: min(640px, calc(100% - 24px));
