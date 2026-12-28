@@ -1,0 +1,89 @@
+.qa-alerts {
+  margin: 0 0 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.qa-alerts-client {
+  max-width: 610px;
+  margin-inline: auto;
+}
+.qa-alerts-bar,
+.qa-alerts-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.qa-alerts button {
+  width: auto;
+  max-width: 100%;
+  font-size: 15px;
+  padding: 9px 14px;
+}
+.qa-alerts-bar span {
+  padding: 4px 10px;
+  border-radius: 24px;
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--quiet);
+  background: white;
+  border: 1px solid var(--edge);
+}
+.qa-alerts-bar .on {
+  color: #075a47;
+  background: #d6f3e8;
+}
+.qa-alerts-bar .pending,
+.qa-alerts-warning {
+  color: #694311;
+  border-color: #ead9ad;
+  background: #fff4d6;
+}
+.qa-alerts-warning {
+  margin: 8px 0 0;
+  font-size: 14px;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.qa-alerts-panel {
+  max-width: 590px;
+  margin-top: 10px;
+  padding: clamp(14px, 3vw, 24px);
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+}
+.qa-alerts h2 {
+  margin: 0 0 8px;
+  font-size: 21px;
+}
+.qa-alerts form {
+  min-width: 0;
+  margin: 0;
+}
+.qa-alerts-actions {
+  margin: 10px 0 16px;
+}
+.qa-alerts form .qa-alerts-actions {
+  margin-top: 0;
+}
+.qa-alerts-info:empty {
+  display: none;
+}
+.qa-alerts-info:not(:empty) {
+  background: #edf6f3;
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: #15544a;
+}
+.qa-alerts-danger {
+  background: #993422;
+}
+.qa-alerts-danger:hover {
+  background: #742217;
+}
+@media (max-width: 520px) {
+  .qa-alerts-actions button {
+    flex: 1 1 150px;
+  }
+}

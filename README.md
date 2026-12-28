@@ -21,6 +21,7 @@ Use Node 24. Run `npm ci`, `npm test` and `npm run build`. The browser trial use
 
 - [Manage landing pages and client access in a browser](docs/administration.md)
 - [Invite reviewers by email and pinpoint a change](docs/invitations.md)
+- [Attach annotated screenshots and opt into follow-up emails](docs/follow-up.md)
 - [Private testing access](docs/testing.md)
 - [Setup, limits, release checks and rollback](docs/operations.md)
 - [Connect a website or application](docs/onboarding.md)

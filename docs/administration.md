@@ -15,6 +15,10 @@ A manager can inspect a paused site without reactivating it. The server accepts 
 
 Configure `runtimeBase` in the private testing registry with the reviewed TEST value of Angular's `configApiRuntimeFallbackUrls.test`, excluding any trailing slash or bundle path. Require the currently reviewed registry version and increase it atomically. Keep this endpoint out of web projections, repository files and audit events. A disabled or unavailable source leaves manual setup available.
 
+## Follow-up
+
+Use the selected site's **Avisos por correo** panel to verify a team mailbox for reports and client replies. Each reporter can subscribe independently. See [screenshots and follow-up](follow-up.md) for the event matrix, privacy limits and deactivation.
+
 ## Manage clients
 
 In **Clientes**, use one non-personal alias per reviewer, a validity of 1–14 days, then **Crear acceso**. Up to 50 identities per site including expired and revoked clients. Use the existing row to renew. Choose **Invitar por correo** for a private link, or copy the code once into a private channel and hide it. Disable clipboard history and sync. Share the page link separately. Never put codes in URLs, tickets, screenshots or logs. No message is sent automatically.

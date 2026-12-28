@@ -6,7 +6,17 @@ import { chromium, webkit } from 'playwright-core';
 
 const origin = 'https://qa.example.invalid';
 const assets = new Map(
-  ['index.html', 'app.js', 'admin.js', 'qa.css', 'admin.css'].map((name) => [
+  [
+    'index.html',
+    'app.js',
+    'alerts.js',
+    'alerts.css',
+    'screenshot.js',
+    'screenshot.css',
+    'admin.js',
+    'qa.css',
+    'admin.css',
+  ].map((name) => [
     name === 'index.html' ? '/board' : '/' + name,
     {
       body: readFileSync(new URL('../web/' + name, import.meta.url), 'utf8').replace(
@@ -103,9 +113,7 @@ async function exercise(context, width) {
       return route.fulfill({
         status: response,
         json:
-          response === 200
-            ? { ok: true, expires: Math.min(now + 86400, row.expires) }
-            : { error: recipient },
+          response === 200 ? { ok: true, expires: Math.min(now + 86400, row.expires) } : { error: recipient },
       });
     } catch {
       errors.push('Unexpected route or body');

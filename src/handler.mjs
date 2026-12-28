@@ -7,8 +7,10 @@ const headers = {
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'content-security-policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-  'permissions-policy': 'microphone=(),camera=(),geolocation=()',
+    "default-src 'none'; script-src 'self'; img-src data: blob:; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'permissions-policy':
+    'microphone=(),camera=(),geolocation=(),display-capture=' +
+    (process.env.QA_STAGE === 'testing' ? '(self)' : '()'),
   'x-robots-tag': 'noindex,nofollow',
 };
 const files = new Map([
@@ -18,6 +20,10 @@ const files = new Map([
   ['/invite', 'invite.html'],
   ['/invite.js', 'invite.js'],
   ['/app.js', 'app.js'],
+  ['/screenshot.js', 'screenshot.js'],
+  ['/screenshot.css', 'screenshot.css'],
+  ['/alerts.js', 'alerts.js'],
+  ['/alerts.css', 'alerts.css'],
   ['/admin.js', 'admin.js'],
   ['/admin.css', 'admin.css'],
   ['/qa.css', 'qa.css'],
