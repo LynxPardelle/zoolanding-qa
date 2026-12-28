@@ -1,4 +1,6 @@
 import { Board } from './board.mjs';
+import { adminName, permanentAdmin, validPassword } from './administrator.mjs';
+import { discover } from './discovery.mjs';
 import { REGISTRY, rootPk, configure, compiled, publicLanding } from './landings.mjs';
 import { lookupClient, changeClient, publicClients } from './clients.mjs';
 import { hash, nonce, ensure, exact, denied, parseBody, Refusal } from './validation.mjs';
@@ -21,6 +23,7 @@ const expired = 'Esta ronda de pruebas terminó. Contacta al equipo para solicit
 function authorized(member, stage) {
   if (
     member?.active !== true ||
+    Object.hasOwn(member, 'permanent') ||
     !Number.isSafeInteger(member.ttl) ||
     member.ttl <= now() ||
     !['reporter', 'operator'].includes(member.role)
@@ -33,7 +36,7 @@ function authorized(member, stage) {
   );
 }
 
-export function createService({ store, auth, origin, stage }) {
+export function createService({ store, auth, origin, stage, discovery = discover }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
     let landingHeaders;
     try {
@@ -83,7 +86,8 @@ export function createService({ store, auth, origin, stage }) {
       const token = matching.length === 1 ? matching[0].slice(sessionName.length + 1) : '';
       const sessionKey = { pk: 'SESSION#' + hash(token), sk: 'AUTH' };
       const rosterKey = { pk, sk: 'ROSTER' };
-      if (path === '/api/login') {
+      const personal = path === '/api/administrator';
+      if (path === '/api/login' || personal) {
         exact(input, ['username', 'password']);
         ensure(
           typeof input.username === 'string' &&
@@ -95,20 +99,39 @@ export function createService({ store, auth, origin, stage }) {
           401,
         );
         await store.limit('LOGIN#' + hash(source), 20);
-        const client = site
-          ? lookupClient(await store.get(rosterKey), input.username, input.password)
+        if (personal) {
+          ensure(site && testing && adminName(input.username), denied, 401);
+          await store.limit('ADMINLOGIN#' + hash(input.username), 10);
+        } else if (testing) ensure(!adminName(input.username.toLowerCase()), denied, 401);
+        const namedSubject = personal ? await auth.current(input.username) : undefined;
+        const before = namedSubject
+          ? await store.get({ pk: rootPk, sk: 'MEMBER#' + namedSubject })
           : undefined;
+        const client =
+          site && !personal
+            ? lookupClient(await store.get(rosterKey), input.username, input.password)
+            : undefined;
         const sub = client?.sub ?? (await auth.login(input.username, input.password));
         ensure(sub, denied, 401);
         const sk = 'MEMBER#' + sub;
         const root = site && !client ? await store.get({ pk: rootPk, sk }) : null;
-        const manager = !!(
-          root?.manageLandings === true &&
-          root.role === 'operator' &&
-          authorized(root, stage)
-        );
+        const permanent = personal && permanentAdmin(root, stage, sub, input.username);
+        if (personal)
+          ensure(
+            permanent &&
+              namedSubject === sub &&
+              permanentAdmin(before, stage, sub, input.username) &&
+              before.grantVersion === root.grantVersion &&
+              !(before.changingUntil > now()) &&
+              !(root.changingUntil > now()),
+            denied,
+            401,
+          );
+        const manager =
+          permanent ||
+          !!(root?.manageLandings === true && root.role === 'operator' && authorized(root, stage));
         const member = manager ? root : await store.get({ pk, sk });
-        ensure(authorized(member, stage), denied, 403);
+        ensure(permanent || authorized(member, stage), denied, 403);
         if (client)
           ensure(
             member.webOnly === true &&
@@ -126,7 +149,7 @@ export function createService({ store, auth, origin, stage }) {
         if (/^[a-f0-9]{64}$/.test(token)) await store.drop(sessionKey);
         const key = nonce(),
           csrf = nonce(),
-          ttl = Math.min(now() + 1800, member.ttl);
+          ttl = permanent ? now() + 1800 : Math.min(now() + 1800, member.ttl);
         await store.put({
           pk: 'SESSION#' + hash(key),
           sk: 'AUTH',
@@ -134,6 +157,7 @@ export function createService({ store, auth, origin, stage }) {
           project,
           csrf,
           ...(manager && { manager: true }),
+          ...(permanent && { permanent: true, username: input.username }),
           role: member.role,
           ...(member.grantVersion && { grantVersion: member.grantVersion }),
           ttl,
@@ -143,7 +167,14 @@ export function createService({ store, auth, origin, stage }) {
       ensure(/^[a-f0-9]{64}$/.test(token), denied, 401);
       const session = await store.get(sessionKey);
       const manager = !!(site && session?.manager === true && session.role === 'operator');
-      ensure(session && session.ttl > now() && (manager || session.project === project), denied, 401);
+      ensure(
+        session &&
+          Number.isSafeInteger(session.ttl) &&
+          session.ttl > now() &&
+          (manager || session.project === project),
+        denied,
+        401,
+      );
       if (!read) ensure(headers['x-qa-csrf'] === session.csrf, denied, 403);
       if (path === '/api/logout') {
         exact(input, []);
@@ -154,8 +185,11 @@ export function createService({ store, auth, origin, stage }) {
         operator = role === 'operator';
       const grant = { pk: manager ? rootPk : pk, sk: 'MEMBER#' + sub };
       const member = await store.get(grant);
+      const permanent = session.permanent === true;
       ensure(
-        authorized(member, stage) &&
+        (permanent
+          ? manager && permanentAdmin(member, stage, sub, session.username)
+          : authorized(member, stage)) &&
           member.role === role &&
           member.grantVersion === session.grantVersion &&
           (!manager || member.manageLandings === true),
@@ -163,7 +197,10 @@ export function createService({ store, auth, origin, stage }) {
         403,
       );
       ensure(!site || site.enabled || operator, 'El equipo pausó el acceso a esta landing.', 403);
-      const isAdminAction = ['/api/configure', '/api/clients'].includes(path);
+      if (permanent) ensure((await auth.current(session.username)) === sub, denied, 403);
+      const isAdminAction = ['/api/configure', '/api/clients', '/api/discover', '/api/password'].includes(
+        path,
+      );
       const who = hash(pk + '#' + sub);
       const window = testing ? await store.get({ pk, sk: 'PILOT_WINDOW' }) : null;
       if (isAdminAction) {
@@ -174,6 +211,69 @@ export function createService({ store, auth, origin, stage }) {
           at: new Date().toISOString(),
           ttl: now() + 30 * 86400,
         };
+        if (path === '/api/discover') {
+          exact(input, Object.hasOwn(input, 'path') ? ['path'] : []);
+          if (Object.hasOwn(input, 'path'))
+            ensure(
+              site.pages.some((p) => p.path === input.path),
+              'Primero registra la página.',
+            );
+          ensure(registry.runtimeBase, 'La detección aún no está configurada para este entorno.', 503);
+          const result = await discovery({
+            runtimeBase: registry.runtimeBase,
+            landingOrigin: registry.landingOrigin,
+            domain: site.domain,
+            path: input.path,
+          });
+          // Discovery can take several seconds. Check the grant, project and session again.
+          const [latest, still, sites] = await Promise.all([
+            store.get(grant),
+            store.get(sessionKey),
+            store.get(REGISTRY),
+          ]);
+          ensure(
+            still &&
+              still.ttl > now() &&
+              latest?.active &&
+              latest.grantVersion === session.grantVersion &&
+              latest.manageLandings === true &&
+              latest.role === 'operator' &&
+              (permanent ? permanentAdmin(latest, stage, sub, session.username) : authorized(latest, stage)),
+            denied,
+            403,
+          );
+          ensure(sites?.version === registry.version, 'El proyecto cambió. Actualiza el tablero.', 409);
+          return json(result);
+        }
+        if (path === '/api/password') {
+          ensure(permanent, denied, 403);
+          exact(input, ['current', 'password']);
+          await store.limit('PASSWORD#' + hash(sub), 5);
+          ensure(
+            validPassword(input.current) && validPassword(input.password) && input.password !== input.current,
+            'Usa una contraseña distinta con 16 a 128 caracteres, mayúscula, minúscula, número y símbolo, sin espacios.',
+          );
+          const proof = await auth.login(session.username, input.current, true);
+          ensure(proof?.sub === sub, 'Revisa tu contraseña actual.', 400);
+          // Invalidate all sessions and fence concurrent logins across the Cognito request.
+          const rotate = crypto.randomUUID();
+          await store.manage({
+            session,
+            grant,
+            registry,
+            rotate,
+            event: { ...audit, action: 'password', project },
+          });
+          try {
+            await proof.change(input.password);
+          } catch {
+            throw new Refusal(401, 'No se confirmó el cambio de contraseña. Vuelve a iniciar sesión.');
+          } finally {
+            // If clearing fails, the short fence still expires without reactivating a revoked grant.
+            await store.endPassword(grant, rotate).catch(() => {});
+          }
+          return json({ ok: true }, cookie('', 0));
+        }
         if (path === '/api/configure') {
           exact(input, ['config']);
           const next = configure(registry, input.config, project);
@@ -270,6 +370,7 @@ export function createService({ store, auth, origin, stage }) {
           }
           admin = {
             projects: registry.projects,
+            ...(permanent && { username: session.username }),
             clients,
             clientVersion: roster?.version ?? 0,
             landingOrigin: registry.landingOrigin,
@@ -284,7 +385,7 @@ export function createService({ store, auth, origin, stage }) {
           tickets,
           role,
           csrf: session.csrf,
-          expires: Math.min(session.ttl, member.ttl, current.ttl ?? Infinity) * 1000,
+          expires: Math.min(session.ttl, permanent ? Infinity : member.ttl, current.ttl ?? Infinity) * 1000,
           ...(stage === 'testing' && existing && { endsAt: current.ttl }),
           stage,
         });

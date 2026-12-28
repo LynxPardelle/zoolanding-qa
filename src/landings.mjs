@@ -30,7 +30,7 @@ export function safePath(path) {
     typeof path === 'string' &&
     path.length <= 200 &&
     (path === '/' || /^(?:\/[a-z][a-z0-9-]*)+$/.test(path)) &&
-    !/(?:^|[\/-])(?:login|logout|auth|admin|cuenta|account|password|contrasena|checkout|pagos?|payment|perfil|profile|oauth|signin|signup|registro|recuperar|sesion|private|privado|billing|acceso|callback|reset|dashboard|carrito)(?=$|[\/-])|[0-9]{8}|[0-9a-f]{24}/i.test(
+    !/(?:^|[\/-])(?:login|logout|mfa|otp|2fa|token|verificar|verify|signin|sign-in|sign-up|iniciar-sesion|register|captcha|usuarios?|auth|admin|cuenta|account|password|contrasena|checkout|pagos?|payment|perfil|profile|oauth|signin|signup|registro|recuperar|sesion|private|privado|billing|acceso|callback|reset|dashboard|carrito)(?=$|[\/-])|[0-9]{8}|[0-9a-f]{24}/i.test(
       path,
     )
   );

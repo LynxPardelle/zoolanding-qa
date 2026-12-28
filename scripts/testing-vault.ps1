@@ -33,8 +33,11 @@ function ConvertFrom-VaultRecord([byte[]]$Bytes) {
             expires = $root.GetProperty('expires').GetInt64()
         }
         if ($record.alias -cnotmatch '\A[a-z][a-z0-9-]{1,30}\z' -or
-            $record.role -cnotin @('reporter', 'operator') -or
-            $record.code -cnotmatch '\A[0-9a-f]{44}\z' -or
+            $record.role -cnotin @('reporter', 'operator', 'administrator')) { throw 'record' }
+        if ($record.role -ceq 'administrator') {
+            if ($record.alias -cnotmatch '\Aqa-[a-z][a-z0-9-]{2,27}\z' -or
+                $record.expires -ne 0 -or $record.code -cnotmatch '\A[!-~]{32,128}\z') { throw 'record' }
+        } elseif ($record.code -cnotmatch '\A[0-9a-f]{44}\z' -or
             $record.expires -lt 1 -or $record.expires -gt 253402300799) { throw 'record' }
         return $record
     } finally { $doc.Dispose() }
@@ -123,6 +126,13 @@ function Set-VaultClipboard([string]$Text, [string]$Label) {
 function Copy-VaultAccess($List, [string]$Role) {
     try {
         $item = Get-VaultRecord $List.SelectedItem.Name
+        if ($Role -ceq 'operator' -and $item.role -ceq 'administrator') {
+            $answer = [Windows.Forms.MessageBox]::Show($script:window,
+                'Contraseña inicial de administración. Da acceso a todos los sitios. Si ya la cambiaste, usa tu contraseña actual. ¿Copiar la inicial?',
+                'Acceso privado de Cognito', 'YesNo', 'Warning', 'Button2')
+            if ($answer -eq 'Yes') { Set-VaultClipboard $item.code 'Contraseña inicial' }
+            return
+        }
         if ($item.role -cne $Role -or $item.expires -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) {
             $script:status.Text = 'Este acceso ya venció o cambió. Cierra y vuelve a abrir la ventana.'
             return
@@ -192,7 +202,7 @@ public static class QaClipboard {
     $heading.Font = [Drawing.Font]::new('Segoe UI', 16, [Drawing.FontStyle]::Bold)
     $null = New-VaultControl Label 'ZooBeriah Systems  ·  Elige el alias y comprueba la fecha de vencimiento local.' 24 61 596 28
     $null = New-VaultControl Label 'Cliente' 24 100 295 24
-    $null = New-VaultControl Label 'Revisor · Solo uso interno' 328 100 290 24
+    $null = New-VaultControl Label 'Administrador o revisor' 328 100 290 24
     $clients = New-VaultControl ComboBox '' 24 126 285 30
     $reviewers = New-VaultControl ComboBox '' 328 126 286 30
     foreach ($list in @($clients, $reviewers)) {
@@ -202,6 +212,11 @@ public static class QaClipboard {
     foreach ($file in (Get-ChildItem -LiteralPath $script:vault -File -Filter 'access-*.dpapi' | Sort-Object Name)) {
         try {
             $item = Get-VaultRecord ($file.BaseName.Substring(7))
+            if ($item.role -ceq 'administrator') {
+                $null = $reviewers.Items.Add([pscustomobject]@{ Name = $item.alias; Label = "$($item.alias) · Cognito" })
+                $item = $null
+                continue
+            }
             if ($item.expires -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { continue }
             $list = if ($item.role -eq 'reporter') { $clients } else { $reviewers }
             $date = [DateTimeOffset]::FromUnixTimeSeconds($item.expires).ToLocalTime().ToString('dd/MM/yyyy HH:mm')
@@ -210,7 +225,7 @@ public static class QaClipboard {
         } catch { continue }
     }
     $clientCopy = New-VaultControl Button 'Copiar código de cliente' 24 166 285 40
-    $reviewCopy = New-VaultControl Button 'Copiar código de revisor' 328 166 286 40
+    $reviewCopy = New-VaultControl Button 'Copiar acceso de revisor' 328 166 286 40
     $link = New-VaultControl Button 'Copiar enlace de la página' 24 215 285 40
     $open = New-VaultControl Button 'Abrir tablero de revisión' 328 215 286 40
     $clientCopy.Enabled = $clients.Items.Count -gt 0
@@ -264,6 +279,7 @@ try {
         'Read' {
             Assert-VaultOutputPipe
             $record = Get-VaultRecord $AliasName
+            if ($record.role -ceq 'administrator') { throw 'interactive only' }
             [Console]::Out.Write(($record | ConvertTo-Json -Compress))
         }
         'Forget' {

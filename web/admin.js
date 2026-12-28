@@ -11,7 +11,7 @@ const validProject = (id) => typeof id === 'string' && /^[a-z][a-z0-9-]{0,49}$/.
 const publicPath = (path) =>
   path.length <= 200 &&
   (path === '/' || /^(?:\/[a-z][a-z0-9-]*)+$/.test(path)) &&
-  !/(?:^|[\/-])(?:login|logout|auth|admin|cuenta|account|password|contrasena|checkout|pagos?|payment|perfil|profile|oauth|signin|signup|registro|recuperar|sesion|private|privado|billing|acceso|callback|reset|dashboard|carrito)(?=$|[\/-])|[0-9]{8}|[0-9a-f]{24}/i.test(
+  !/(?:^|[\/-])(?:login|logout|mfa|otp|2fa|token|verificar|verify|signin|sign-in|sign-up|iniciar-sesion|register|captcha|usuarios?|auth|admin|cuenta|account|password|contrasena|checkout|pagos?|payment|perfil|profile|oauth|signup|registro|recuperar|sesion|private|privado|billing|acceso|callback|reset|dashboard|carrito)(?=$|[\/-])|[0-9]{8}|[0-9a-f]{24}/i.test(
     path,
   );
 const publicName = (text) =>
@@ -86,6 +86,172 @@ function landingLink(origin, domain, path) {
   }
 }
 
+// Project only the reviewed fields. Existing aliases, paths and manual captions always win.
+function discoveredPages(items, pages) {
+  const paths = new Set(pages.map((page) => page.path));
+  const aliases = new Set(['intake', ...pages.map((page) => page.id)]);
+  const rows = [];
+  for (const item of items) {
+    const { path, title } = item || {};
+    if (
+      typeof path !== 'string' ||
+      !publicPath(path) ||
+      paths.has(path) ||
+      typeof title !== 'string' ||
+      !publicName(title)
+    )
+      continue;
+    const base = (path === '/' ? 'home' : path.slice(1).replaceAll('/', '-')).slice(0, 64);
+    let id = base;
+    for (let n = 2; aliases.has(id); n++) {
+      const suffix = '-' + n;
+      id = base.slice(0, 64 - suffix.length) + suffix;
+    }
+    aliases.add(id);
+    paths.add(path);
+    rows.push({ id, title: title.trim(), path, controls: [] });
+  }
+  return rows;
+}
+
+function discoveredControls(items, controls) {
+  const ids = new Set(['page', ...controls.map((control) => control.id.value)]);
+  const rows = [];
+  for (const item of items) {
+    const { id, type, label } = item || {};
+    if (
+      typeof id !== 'string' ||
+      !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id) ||
+      ids.has(id) ||
+      !types.some(([kind]) => kind === type) ||
+      typeof label !== 'string' ||
+      !publicName(label)
+    )
+      continue;
+    ids.add(id);
+    rows.push({ id, type, label: label.trim() });
+  }
+  return rows;
+}
+
+function chooseDetected(root, { rows, capacity, scope, pages, apply }) {
+  const dialog = el('dialog', null, 'ad-discovery');
+  const title = el('h2', pages ? 'Páginas nuevas' : 'Controles nuevos');
+  title.id = 'ad-discovery-title';
+  dialog.setAttribute('aria-labelledby', title.id);
+  dialog.onclose = () => dialog.remove();
+  const close = action('Cerrar', () => dialog.close());
+  dialog.append(
+    group('ad-row', group('ad-stack', el('small', 'Detección en el sitio'), title), close),
+    help(scope),
+  );
+  if (rows.length === 0) {
+    dialog.append(
+      help(
+        pages
+          ? 'No encontramos más páginas públicas. Puedes añadir una ruta manualmente.'
+          : 'No encontramos más controles compatibles. Puedes agregar uno manualmente o revisar la página completa.',
+      ),
+    );
+  } else {
+    const helpText = pages
+      ? 'Elige las páginas que quieres registrar. El alias se genera automáticamente.'
+      : 'Después de agregar los controles, revisa los nombres y elige «Guardar página».';
+    const search = el('input');
+    search.type = 'search';
+    search.autocomplete = 'off';
+    search.placeholder = pages ? 'Buscar por nombre, ruta o alias' : 'Buscar por nombre, ID o tipo';
+    search.setAttribute('aria-label', 'Buscar');
+    const normalize = (value) => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+    const list = group('ad-options');
+    const empty = help('Sin resultados. Prueba con otra búsqueda.');
+    const counter = el('span', null, 'ad-selection');
+    counter.setAttribute('role', 'status');
+    const options = rows.map((row) => {
+      const checkbox = el('input');
+      checkbox.type = 'checkbox';
+      checkbox.onchange = update;
+      const label = el('label');
+      const description = pages
+        ? row.path + ' · Alias ' + row.id
+        : types.find(([type]) => type === row.type)[1] + ' · ' + row.id;
+      label.append(
+        checkbox,
+        group('ad-stack', el('strong', pages ? row.title : row.label), el('span', description)),
+      );
+      list.append(label);
+      return { checkbox, label, keywords: normalize(label.textContent + ' ' + (row.type || '')) };
+    });
+    list.append(empty);
+    const max = Math.min(capacity, rows.length);
+    const selected = () => rows.filter((_, index) => options[index].checkbox.checked);
+    let visible = options;
+    search.oninput = () => {
+      const term = normalize(search.value.trim());
+      visible = options.filter(({ label, keywords }) => {
+        label.hidden = !keywords.includes(term);
+        return !label.hidden;
+      });
+      list.scrollTop = 0;
+      update();
+    };
+    const all = action('Seleccionar todo', () => {
+      let available = max - selected().length;
+      for (const { checkbox } of visible) {
+        if (!available) break;
+        if (checkbox.checked) continue;
+        checkbox.checked = true;
+        available--;
+      }
+      update();
+    });
+    const none = action('Quitar selección', () => {
+      for (const { checkbox } of visible) checkbox.checked = false;
+      update();
+    });
+    const confirm = action(
+      pages ? 'Guardar páginas' : 'Agregar seleccionados',
+      () => {
+        const chosen = selected();
+        if (!chosen.length || chosen.length > max) return;
+        dialog.close();
+        apply(chosen);
+      },
+      '',
+    );
+    function update() {
+      const total = selected().length;
+      const checked = visible.filter(({ checkbox }) => checkbox.checked).length;
+      const available = max - total;
+      const filtered = visible.length < rows.length;
+      for (const { checkbox } of options) checkbox.disabled = !checkbox.checked && !available;
+      empty.hidden = visible.length > 0;
+      all.disabled = !available || checked === visible.length;
+      all.textContent =
+        !all.disabled && visible.length - checked > available
+          ? 'Seleccionar los primeros ' + available
+          : filtered
+            ? 'Seleccionar visibles'
+            : 'Seleccionar todo';
+      none.disabled = checked === 0;
+      none.textContent = filtered ? 'Desmarcar visibles' : 'Quitar selección';
+      confirm.disabled = total === 0;
+      counter.textContent =
+        'Selección ' + total + '/' + capacity + ' · Visibles ' + visible.length + '/' + rows.length;
+    }
+    update();
+    dialog.append(
+      help(helpText),
+      search,
+      group('ad-actions', all, none),
+      list,
+      group('ad-row', counter, confirm),
+    );
+  }
+  root.append(dialog);
+  dialog.showModal();
+}
+
 export function clearAdmin() {
   session++;
   mounted?.root.replaceChildren();
@@ -132,7 +298,11 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
   const ui = { root, project, show, reveal, tell, mode: '', selected };
   mounted?.root.replaceChildren();
   mounted = ui;
-  root.replaceChildren(group('ad-bar', indicators, group('ad-tools', ...buttons.values())), feedback, panel);
+  root.replaceChildren(
+    group('ad-bar', indicators, group('ad-tools', ...buttons.values())),
+    feedback,
+    panel,
+  );
   show(previous);
 
   function tell(text) {
@@ -168,6 +338,7 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
   }
   function save(config, pageId) {
     run(async () => {
+      tell('');
       const result = await api('configure', { config: JSON.stringify(config) });
       if (!active()) return;
       if (!config.id) return switchProject(result.project);
@@ -176,6 +347,41 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
       mounted.show('settings', pageId);
       mounted.tell('Configuración guardada.');
     });
+  }
+  function discoveryButton(page, { suggestions, remaining, apply }) {
+    const pages = !page;
+    const label = pages ? 'Detectar páginas' : 'Detectar controles';
+    const control = action(
+      label,
+      () =>
+        run(async () => {
+          tell('');
+          control.disabled = true;
+          control.textContent = 'Buscando…';
+          try {
+            const result = await api('discover', pages ? {} : { path: page.path });
+            if (mounted !== ui || !control.isConnected) return;
+            const records = pages ? result.pages : result.controls;
+            if (!Array.isArray(records)) throw new Error('Invalid discovery response');
+            const capacity = remaining();
+            if (capacity > 0) {
+              chooseDetected(panel, {
+                rows: suggestions(records),
+                capacity,
+                pages,
+                scope: site.domain + (page?.path || ''),
+                apply,
+              });
+            }
+          } finally {
+            control.disabled = remaining() <= 0;
+            control.textContent = label;
+          }
+        }),
+      '',
+    );
+    control.disabled = remaining() <= 0;
+    return control;
   }
   function siteEditor(create) {
     const title = field('Nombre del sitio', 'title', create ? '' : site.title, {
@@ -233,6 +439,19 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
     panel.replaceChildren(editor);
   }
   function settings() {
+    const editor = group('ad-editor');
+    const detect = discoveryButton(null, {
+      suggestions: (items) => discoveredPages(items, site.pages),
+      remaining: () => 25 - site.pages.length,
+      apply: (selected) => {
+        if (
+          editor.querySelector('[data-dirty]') &&
+          !window.confirm('Guardar las páginas nuevas descartará las ediciones pendientes. ¿Continuar?')
+        )
+          return;
+        save({ ...site, pages: [...site.pages, ...selected] }, selected[0].id);
+      },
+    });
     const toggle = action(
       site.enabled ? 'Pausar sitio' : 'Habilitar sitio',
       () => {
@@ -247,17 +466,19 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
         group('ad-stack', el('h2', site.title), help(site.domain)),
         group(
           'ad-actions',
+          detect,
           action('Editar sitio', () => siteEditor(false)),
           toggle,
         ),
       ),
     );
     const list = group('ad-pages', el('small', 'Páginas · ' + site.pages.length + ' de 25'));
-    const editor = group('ad-editor');
     const pageButtons = [];
     function edit(page) {
       ui.selected = page?.id;
-      pageButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(site.pages[i] === page)));
+      pageButtons.forEach((button, i) =>
+        button.setAttribute('aria-pressed', String(site.pages[i] === page)),
+      );
       editor.replaceChildren();
       pageEditor(editor, page);
     }
@@ -302,11 +523,30 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
     });
     const rows = group('ad-rows');
     const count = el('h3');
-    const add = action('+ Agregar control', () => appendControl());
+    const add = action('+ Agregar control', () => {
+      appendControl();
+      entry.dataset.dirty = 'true';
+    });
     const controls = [];
+    const detect =
+      page &&
+      discoveryButton(page, {
+        suggestions: (items) => discoveredControls(items, controls),
+        remaining: () => 20 - controls.length,
+        apply: (selected) => {
+          const first = controls.length;
+          for (const control of selected) appendControl(control);
+          entry.dataset.dirty = 'true';
+          pending.textContent = 'Revisa los controles nuevos y elige «Guardar página» para confirmar.';
+          controls[first].label.focus();
+        },
+      });
+    const pending = help('');
+    pending.setAttribute('role', 'status');
     function updateCount() {
       count.textContent = 'Controles · ' + controls.length + ' de 20';
       add.disabled = controls.length >= 20;
+      if (detect) detect.disabled = controls.length >= 20;
     }
     function appendControl(control) {
       if (controls.length >= 20) return;
@@ -329,6 +569,7 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
         () => {
           if (control && !window.confirm('¿Quitar este control de los nuevos reportes?')) return;
           controls.splice(controls.indexOf(current), 1);
+          entry.dataset.dirty = 'true';
           row.remove();
           updateCount();
         },
@@ -360,14 +601,20 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
       const pages = page ? site.pages.map((p) => (p === page ? next : p)) : [...site.pages, next];
       save({ ...site, pages }, id);
     });
+    entry.oninput = () => {
+      entry.dataset.dirty = 'true';
+    };
     entry.append(
       el('h3', page ? 'Editar página' : 'Nueva página'),
       group('ad-fields', title.wrap, path.wrap, alias.wrap),
       help('Cada página se registra por su ruta pública. La ruta y el alias quedan fijos al guardar.'),
-      group('ad-row', count, add),
+      group('ad-row', count, detect ? group('ad-actions', detect, add) : add),
       help(
-        'Los controles son opcionales. Sin ellos, el cliente puede comentar toda la página. Usa los ID del sitio para señalar elementos concretos.',
+        page
+          ? 'El cliente siempre puede comentar toda la página. Detecta botones, textos, enlaces y formularios para que también pueda señalarlos.'
+          : 'Primero guarda la página. Después podrás buscar controles automáticamente.',
       ),
+      pending,
       rows,
       group(
         'ad-actions',

@@ -41,7 +41,15 @@
           </p>
         </form>
         <form id="identity" hidden>
-          <label>Usuario<input required autocomplete="username" name="username" maxlength="100" /></label>
+          <label
+            >Usuario<input
+              required
+              autocomplete="username"
+              name="username"
+              maxlength="100"
+              autocapitalize="off"
+              spellcheck="false"
+          /></label>
           <label
             >Contraseña<input
               type="password"
@@ -52,6 +60,7 @@
           /></label>
           <button>Iniciar sesión</button>
         </form>
+        <button id="login-mode" type="button" class="secondary" hidden>Usar código temporal</button>
         <div id="pilot" hidden>
           <button id="reporter">Entrar como cliente de prueba</button>
           <button id="operator" class="secondary">Entrar como revisor de prueba</button>
@@ -60,6 +69,48 @@
             solo ejemplos ficticios.
           </p>
         </div>
+      </section>
+      <section class="box" id="personal" hidden>
+        <small>Mi cuenta · Amazon Cognito</small>
+        <h2>Cambiar contraseña</h2>
+        <form id="password-form">
+          <label>Usuario<input name="username" autocomplete="username" readonly /></label>
+          <label
+            >Contraseña actual<input
+              name="current"
+              type="password"
+              required
+              autocomplete="current-password"
+              maxlength="128"
+          /></label>
+          <label
+            >Nueva contraseña<input
+              name="password"
+              type="password"
+              required
+              minlength="16"
+              maxlength="128"
+              autocomplete="new-password"
+              aria-describedby="conditions"
+          /></label>
+          <span class="fine" id="conditions"
+            >Usa de 16 a 128 caracteres, con mayúscula, minúscula, número y símbolo, sin espacios.</span
+          >
+          <label
+            >Confirma la nueva contraseña<input
+              name="confirm"
+              type="password"
+              required
+              minlength="16"
+              maxlength="128"
+              autocomplete="new-password"
+          /></label>
+          <p class="fine">Al guardar tendrás que volver a iniciar sesión en todos tus dispositivos.</p>
+          <div class="pair">
+            <button type="submit">Guardar contraseña</button>
+            <button type="button" class="secondary" id="cancel-password">Cancelar</button>
+          </div>
+        </form>
       </section>
       <section id="report" class="box" hidden>
         <small class="project"></small>
