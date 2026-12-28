@@ -1,4 +1,4 @@
-name: QA validation
+name: QA project checks
 "on":
   pull_request:
   push:
@@ -26,10 +26,10 @@ jobs:
             testing) test "$HEAD" = development && test "$SOURCE" = "$GITHUB_REPOSITORY" || exit 1 ;;
             main) test "$HEAD" = testing && test "$SOURCE" = "$GITHUB_REPOSITORY" || exit 1 ;;
           esac
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6.4.0
         with:
           node-version: 24
       - name: Validate code when present
