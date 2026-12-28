@@ -277,6 +277,23 @@ async function exercise(width) {
     await view(page.locator('#detail'), 1);
     await page.locator('#dismiss').click();
     await page.locator('#detail .shot-view').waitFor({ state: 'detached' });
+    await button(page, 'Configuración').click();
+    const label = page.locator('#ad-settings [name=pageTitle]');
+    await label.fill('Etiqueta sin guardar');
+    await page.evaluate(() => {
+      location.hash = 'ticket=QA-001';
+    });
+    await page.locator('#alert').getByText('Termina tus cambios', { exact: false }).waitFor();
+    assert.equal(await label.inputValue(), 'Etiqueta sin guardar');
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+    await button(page, 'Configuración').click();
+    await button(page, 'Actualizar').click();
+    await page.locator('dialog[open] #ticket').getByText('QA-001', { exact: false }).waitFor();
+    await page.locator('#dismiss').click();
+    await page
+      .locator('#detail')
+      .getByText('Resultado esperado', { exact: true })
+      .waitFor({ state: 'detached' });
     await page.evaluate(() => {
       location.hash = 'ticket=QA-001';
     });
