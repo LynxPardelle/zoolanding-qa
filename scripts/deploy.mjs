@@ -41,6 +41,7 @@ try {
     '/app.js',
     '/admin.js',
     '/admin.css',
+    ...(stage === 'testing' ? ['/invite', '/invite.js'] : []),
     '/qa.css',
     '/api/state?project=zooberiah',
   ]) {

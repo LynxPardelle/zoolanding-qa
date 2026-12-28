@@ -1,0 +1,53 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Dedicated sender for QA testing invitations. No mailbox, inbox or production routing.
+Parameters:
+  Portal:
+    Type: String
+    AllowedPattern: '^qa-test\.[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}$'
+  Zone:
+    Type: String
+    AllowedPattern: '^Z[A-Z0-9]+$'
+  ExecutionRole:
+    Type: String
+    AllowedPattern: '^zoolanding-qa-testing-Runtime-[a-zA-Z0-9]+$'
+Resources:
+  Sender:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref Portal
+      DkimAttributes:
+        SigningEnabled: true
+      FeedbackAttributes:
+        EmailForwardingEnabled: true
+  Signatures:
+    Type: AWS::Route53::RecordSetGroup
+    Properties:
+      HostedZoneId: !Ref Zone
+      RecordSets:
+        - Name: !GetAtt Sender.DkimDNSTokenName1
+          ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue1]
+          TTL: '300'
+          Type: CNAME
+        - Name: !GetAtt Sender.DkimDNSTokenName2
+          ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue2]
+          TTL: '300'
+          Type: CNAME
+        - Name: !GetAtt Sender.DkimDNSTokenName3
+          ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue3]
+          TTL: '300'
+          Type: CNAME
+  SendInvitations:
+    Type: AWS::IAM::Policy
+    DependsOn: Signatures
+    Properties:
+      PolicyName: QaTestingInvitationSendOnly
+      Roles: [!Ref ExecutionRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: ses:SendEmail
+            Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${Portal}'
+            Condition:
+              StringEquals:
+                'ses:FromAddress': !Sub 'qa@${Portal}'

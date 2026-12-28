@@ -16,6 +16,8 @@ import {
 import { Refusal, ensure } from './validation.mjs';
 import { REGISTRY, rootPk } from './landings.mjs';
 import { guardMembership } from './administrator.mjs';
+import { latestKey, openings } from './invitation.mjs';
+import { sender } from './mail.mjs';
 const seconds = () => Math.floor(Date.now() / 1000);
 export function aws(config) {
   const TableName = config.QA_TABLE;
@@ -34,6 +36,7 @@ export function aws(config) {
   return {
     stage: config.QA_STAGE,
     origin: config.QA_ORIGIN,
+    send: config.QA_STAGE === 'testing' ? sender(config.QA_ORIGIN) : undefined,
     auth: {
       current,
       async login(Username, PASSWORD, forChange = false) {
@@ -114,6 +117,9 @@ export function aws(config) {
             ExpressionAttributeValues: { ':v': version },
           }),
         );
+      },
+      async accept(options) {
+        await ddb.send(new TransactWriteCommand(acceptTransaction(TableName, options)));
       },
       async manage(options) {
         await ddb.send(new TransactWriteCommand(adminTransaction(TableName, options)));
@@ -202,6 +208,7 @@ export function boardTransaction(TableName, record, session, member, event, regi
     );
   }
   items[1].ConditionCheck = guardMembership(items[1].ConditionCheck, session);
+  if (session.invitation) items.push(invitationGuard(TableName, pk, session));
   if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
   return { TransactItems: items };
 }
@@ -219,7 +226,7 @@ function registryGuard(TableName, version) {
 
 export function adminTransaction(
   TableName,
-  { session, grant, registry, nextRegistry, roster, prior, member, window, event, rotate },
+  { session, grant, registry, nextRegistry, roster, prior, member, window, event, rotate, invitation },
 ) {
   ensure(
     session.manager === true &&
@@ -279,6 +286,22 @@ export function adminTransaction(
         },
       },
     };
+  } else if (invitation) {
+    const { pk, entry, version, activate } = invitation;
+    items.push(registryGuard(TableName, registry.version), ...inviteChecks(TableName, pk, entry), {
+      ConditionCheck: {
+        TableName,
+        Key: { pk, sk: 'ROSTER' },
+        ConditionExpression: '#v = :version',
+        ExpressionAttributeNames: { '#v': 'version' },
+        ExpressionAttributeValues: { ':version': version },
+      },
+    });
+    if (activate)
+      items.push(
+        { Put: { TableName, Item: entry, ConditionExpression: 'attribute_not_exists(pk)' } },
+        { Put: { TableName, Item: { ...latestKey(pk, entry.sub), entry: entry.pk, ttl: entry.ttl } } },
+      );
   } else if (nextRegistry) {
     ensure(nextRegistry.version === registry.version + 1);
     const { Key, ...checks } = registryGuard(TableName, registry.version).ConditionCheck;
@@ -328,5 +351,83 @@ export function adminTransaction(
         },
       });
   }
+  return { TransactItems: items };
+}
+
+function inviteChecks(TableName, pk, entry) {
+  const now = seconds();
+  ensure(entry.ttl > now && entry.grantVersion && entry.sub);
+  return [
+    {
+      ConditionCheck: {
+        TableName,
+        Key: { pk, sk: 'MEMBER#' + entry.sub },
+        ConditionExpression: '#r=:r AND #a=:yes AND #v=:v AND #t>=:expiry',
+        ExpressionAttributeNames: { '#r': 'role', '#a': 'active', '#v': 'grantVersion', '#t': 'ttl' },
+        ExpressionAttributeValues: {
+          ':r': 'reporter',
+          ':yes': true,
+          ':v': entry.grantVersion,
+          ':expiry': entry.ttl,
+        },
+      },
+    },
+    {
+      ConditionCheck: {
+        TableName,
+        Key: { pk, sk: 'PILOT_WINDOW' },
+        ConditionExpression: 'attribute_not_exists(pk) OR #e>=:until',
+        ExpressionAttributeNames: { '#e': 'endsAt' },
+        ExpressionAttributeValues: { ':until': entry.ttl },
+      },
+    },
+  ];
+}
+
+function invitationGuard(TableName, pk, session) {
+  ensure(session.role === 'reporter' && !session.manager && session.invitation && session.sub);
+  return {
+    ConditionCheck: {
+      TableName,
+      Key: latestKey(pk, session.sub),
+      ConditionExpression: '#link = :link AND #t > :now',
+      ExpressionAttributeNames: { '#link': 'entry', '#t': 'ttl' },
+      ExpressionAttributeValues: { ':link': session.invitation, ':now': seconds() },
+    },
+  };
+}
+
+export function acceptTransaction(TableName, { pk, entry, session, previous, registry }) {
+  ensure(
+    session.sub === entry.sub &&
+      session.invitation === entry.pk &&
+      session.project === entry.project &&
+      session.grantVersion === entry.grantVersion &&
+      session.ttl <= entry.ttl &&
+      session.ttl > seconds(),
+  );
+  const items = [
+    registryGuard(TableName, registry.version),
+    ...inviteChecks(TableName, pk, entry),
+    invitationGuard(TableName, pk, session),
+    {
+      Update: {
+        TableName,
+        Key: { pk: entry.pk, sk: 'ENTRY' },
+        ConditionExpression: '#uses < :max AND #t>:now AND #v=:v AND #sub=:sub',
+        ExpressionAttributeNames: { '#uses': 'uses', '#t': 'ttl', '#v': 'grantVersion', '#sub': 'sub' },
+        ExpressionAttributeValues: {
+          ':max': openings,
+          ':now': seconds(),
+          ':v': entry.grantVersion,
+          ':sub': session.sub,
+          ':one': 1,
+        },
+        UpdateExpression: 'ADD #uses :one',
+      },
+    },
+    { Put: { TableName, Item: session, ConditionExpression: 'attribute_not_exists(pk)' } },
+  ];
+  if (previous) items.push({ Delete: { TableName, Key: previous } });
   return { TransactItems: items };
 }
