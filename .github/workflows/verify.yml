@@ -1,5 +1,6 @@
 name: QA validation
 on:
+  workflow_dispatch:
   push:
     branches: [development, testing, main]
   pull_request:
