@@ -2,6 +2,7 @@ import {
   CognitoIdentityProviderClient,
   AdminGetUserCommand,
   AdminInitiateAuthCommand,
+  ChangePasswordCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
@@ -14,17 +15,28 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { Refusal, ensure } from './validation.mjs';
 import { REGISTRY, rootPk } from './landings.mjs';
+import { guardMembership } from './administrator.mjs';
 const seconds = () => Math.floor(Date.now() / 1000);
 export function aws(config) {
   const TableName = config.QA_TABLE;
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const idp = new CognitoIdentityProviderClient({});
   const UserPoolId = config.QA_POOL;
+  async function current(Username) {
+    try {
+      const user = await idp.send(new AdminGetUserCommand({ UserPoolId, Username }));
+      if (user.Enabled && user.UserStatus === 'CONFIRMED' && user.Username === Username)
+        return user.UserAttributes.find((a) => a.Name === 'sub')?.Value;
+    } catch (error) {
+      if (error.name !== 'UserNotFoundException') throw error;
+    }
+  }
   return {
     stage: config.QA_STAGE,
     origin: config.QA_ORIGIN,
     auth: {
-      async login(Username, PASSWORD) {
+      current,
+      async login(Username, PASSWORD, forChange = false) {
         try {
           const result = await idp.send(
             new AdminInitiateAuthCommand({
@@ -35,9 +47,21 @@ export function aws(config) {
             }),
           );
           if (!result.AuthenticationResult?.AccessToken || result.ChallengeName) return;
-          const account = await idp.send(new AdminGetUserCommand({ UserPoolId, Username }));
-          if (account.Enabled && account.UserStatus === 'CONFIRMED')
-            return account.UserAttributes.find((a) => a.Name === 'sub')?.Value;
+          const sub = await current(Username);
+          if (!forChange || !sub) return sub;
+          // Keep the access token inside this invocation. Never persist it or send it to the browser.
+          return {
+            sub,
+            async change(ProposedPassword) {
+              await idp.send(
+                new ChangePasswordCommand({
+                  AccessToken: result.AuthenticationResult.AccessToken,
+                  PreviousPassword: PASSWORD,
+                  ProposedPassword,
+                }),
+              );
+            },
+          };
         } catch (e) {
           if (
             ![
@@ -79,6 +103,17 @@ export function aws(config) {
       },
       async drop(Key) {
         await ddb.send(new DeleteCommand({ TableName, Key }));
+      },
+      async endPassword(Key, version) {
+        await ddb.send(
+          new UpdateCommand({
+            TableName,
+            Key,
+            UpdateExpression: 'REMOVE changingUntil',
+            ConditionExpression: 'grantVersion = :v AND attribute_exists(changingUntil)',
+            ExpressionAttributeValues: { ':v': version },
+          }),
+        );
       },
       async manage(options) {
         await ddb.send(new TransactWriteCommand(adminTransaction(TableName, options)));
@@ -166,6 +201,7 @@ export function boardTransaction(TableName, record, session, member, event, regi
           },
     );
   }
+  items[1].ConditionCheck = guardMembership(items[1].ConditionCheck, session);
   if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
   return { TransactItems: items };
 }
@@ -183,7 +219,7 @@ function registryGuard(TableName, version) {
 
 export function adminTransaction(
   TableName,
-  { session, grant, registry, nextRegistry, roster, prior, member, window, event },
+  { session, grant, registry, nextRegistry, roster, prior, member, window, event, rotate },
 ) {
   ensure(
     session.manager === true &&
@@ -228,7 +264,22 @@ export function adminTransaction(
       },
     },
   ];
-  if (nextRegistry) {
+  const membership = guardMembership(items[1].ConditionCheck, session);
+  items[1].ConditionCheck = membership;
+  if (rotate) {
+    ensure(session.permanent === true && event.action === 'password');
+    items[1] = {
+      Update: {
+        ...membership,
+        UpdateExpression: 'SET #v = :next, changingUntil = :until',
+        ExpressionAttributeValues: {
+          ...membership.ExpressionAttributeValues,
+          ':next': rotate,
+          ':until': now + 45,
+        },
+      },
+    };
+  } else if (nextRegistry) {
     ensure(nextRegistry.version === registry.version + 1);
     const { Key, ...checks } = registryGuard(TableName, registry.version).ConditionCheck;
     items.push({ Put: { ...checks, Item: nextRegistry } });

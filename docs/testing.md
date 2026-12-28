@@ -8,7 +8,7 @@ Promote the QA implementation with pull requests through development then testin
 
 ## Private accounts
 
-Use [browser administration](administration.md) for site enrollment and client access, including renewal, pause and revocation. Use the portable operator provisioner there for administrative recovery. Neither client administration nor code entry needs Windows. Renewing an existing alias retains its history. Older codes in a local vault become invalid when a client is renewed online.
+Use [browser administration](administration.md) for site enrollment and client access, including renewal, pause and revocation. Use the permanent administrator recovery procedure there for named accounts. Temporary operator provisioning remains separate. Neither client administration nor code entry needs Windows. Renewing an existing alias retains its history. Older codes in a local vault become invalid when a client is renewed online.
 
 ## Legacy local provisioning
 
@@ -36,6 +36,6 @@ Codes last up to seven days by default and sessions last up to 30 minutes. The f
 
 ## Verification
 
-For Safari compatibility use the matching Playwright WebKit build (`node node_modules/playwright-core/cli.js install webkit`), then run `node test/testing-browser.mjs --webkit` and `node test/admin-browser.mjs --webkit`. Check Chrome with the same commands without the flag. The portal's relative POST requests must include its exact Origin and omit Referer. Reject requests with a missing or null origin. Browser engine emulation complements a physical device check.
+For Safari compatibility use the matching Playwright WebKit build (`node node_modules/playwright-core/cli.js install webkit`), then run `node test/testing-browser.mjs --webkit` and `node test/admin-browser.mjs --webkit`, then check `node test/account-browser.mjs --webkit` and `node test/discovery-browser.mjs --webkit`. Check Chrome with the same commands without the flag. The portal's relative POST requests must include its exact Origin and omit Referer. Reject requests with a missing or null origin. Browser engine emulation complements a physical device check.
 
 Exercise both landing routes with and without opt-in at desktop and mobile widths, then try the report and board from different browser profiles. Check that the selected element is correct, the form is not submitted by the launcher, no referrer or extra query data reaches the portal, a second reporter cannot read the first reporter's task and a revoked account cannot refresh a session. Restarting a local preview must never be required. Restore the previous TEST SSR release through a fresh review and execute pair to remove the launcher. Revoke testing memberships separately to close access to the portal.

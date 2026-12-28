@@ -43,4 +43,6 @@ jobs:
           npm run build
           node test/testing-browser.mjs
           node test/admin-browser.mjs
+          node test/account-browser.mjs
+          node test/discovery-browser.mjs
           npm audit --omit=dev --audit-level=high

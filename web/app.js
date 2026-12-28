@@ -4,6 +4,9 @@ const params = new URLSearchParams(location.search);
 const project = params.get('project') || 'zooberiah';
 const local = location.origin === 'http://127.0.0.1:4330';
 const testing = document.documentElement.dataset.stage === 'testing';
+const boardEntry = testing && location.pathname === '/board';
+let credentialsMode = boardEntry;
+const passwordForm = q('#password-form');
 const labels = {
   change: 'Cambio',
   bug: 'Problema',
@@ -78,6 +81,8 @@ function reset() {
   edit.reset();
   capture.reset();
   q('#identity').reset();
+  q('#personal').hidden = true;
+  passwordForm.reset();
   q('#access').reset();
   for (const selector of ['#page', '#target', '#scope', '#context', '#expiry', '.project']) {
     for (const node of document.querySelectorAll(selector)) node.replaceChildren();
@@ -151,9 +156,14 @@ async function run(fn) {
 }
 function showLogin() {
   q('#login').hidden = false;
-  q('#identity').hidden = local || testing;
-  q('#access').hidden = !testing;
-  if (testing) {
+  q('#login-mode').hidden = !boardEntry;
+  q('#identity').hidden = local || (testing && !credentialsMode);
+  q('#access').hidden = !testing || credentialsMode;
+  q('#login-mode').textContent = credentialsMode ? 'Usar código temporal' : 'Entrar como administrador';
+  if (credentialsMode) {
+    q('#login h1').textContent = 'Administrar QA';
+    q('#intro').textContent = 'Ingresa con tu cuenta de Amazon Cognito. La sesión dura hasta 30 minutos.';
+  } else if (testing) {
     q('#intro').textContent =
       'Ingresa tu código privado. El equipo conservará los reportes de esta ronda durante un máximo de 30 días en el tablero.';
     q('#login h1').textContent = 'Revisión del sitio';
@@ -220,6 +230,24 @@ async function load() {
   q('#admin').replaceChildren();
   q('#admin').hidden = !owner || !state.admin;
   if (owner) {
+    if (state.admin?.username && boardEntry) {
+      q('#controls').prepend(
+        button(
+          'Mi cuenta',
+          () => {
+            const panel = q('#personal');
+            passwordForm.reset();
+            panel.hidden = !panel.hidden;
+            if (!panel.hidden) {
+              passwordForm.elements.username.value = state.admin.username;
+              panel.scrollIntoView({ block: 'start' });
+              passwordForm.elements.current.focus();
+            }
+          },
+          'secondary',
+        ),
+      );
+    }
     if (state.admin) mountAdmin({ root: q('#admin'), admin: state.admin, project, run, api, load });
     select(
       q('#scope'),
@@ -438,9 +466,9 @@ function inspect(t) {
   dialog.showModal();
   dialog.scrollTop = 0;
 }
-function login(input) {
+function login(input, endpoint = 'login') {
   return run(async () => {
-    await api('login', input);
+    await api(endpoint, input);
     reset();
     channels.postMessage('refresh');
     await load();
@@ -459,8 +487,42 @@ q('#access').onsubmit = (e) => {
 };
 q('#identity').onsubmit = (e) => {
   e.preventDefault();
-  login(Object.fromEntries(new FormData(e.target)));
+  const data = Object.fromEntries(new FormData(e.target));
+  if (testing) data.username = data.username.trim().toLowerCase();
+  login(data, testing ? 'administrator' : 'login');
   e.target.reset();
+};
+q('#login-mode').onclick = () => {
+  q('#access').reset();
+  q('#identity').reset();
+  credentialsMode = !credentialsMode;
+  q('#alert').textContent = '';
+  showLogin();
+  q(credentialsMode ? '#identity input' : '#access input').focus();
+};
+q('#cancel-password').onclick = () => {
+  passwordForm.reset();
+  q('#personal').hidden = true;
+  q('#controls button').focus();
+};
+passwordForm.onsubmit = (e) => {
+  e.preventDefault();
+  const { current, password, confirm } = Object.fromEntries(new FormData(passwordForm));
+  if (password !== confirm) {
+    message({ status: 400, message: 'Las contraseñas nuevas no coinciden.' });
+    passwordForm.elements.confirm.focus();
+    return;
+  }
+  run(async () => {
+    passwordForm.reset();
+    await api('password', { current, password });
+    reset();
+    credentialsMode = true;
+    showLogin();
+    channels.postMessage('refresh');
+    q('#alert').textContent = 'Contraseña actualizada. Inicia sesión con tu nueva contraseña.';
+    q('#identity input').focus();
+  });
 };
 for (const role of ['reporter', 'operator']) q('#' + role).onclick = () => login({ role });
 q('#page').onchange = () => targets('page');

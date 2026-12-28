@@ -103,6 +103,10 @@ try {
             ? '/board?project=zooberiah'
             : '/report?project=zooberiah&page=sites&target=landingFilters&width=' + width),
       );
+      if (role === 'operator') {
+        await p.locator('#identity:visible').waitFor();
+        await p.locator('#login-mode').click();
+      }
       await p.locator('#access:visible').waitFor();
       assert.equal(await p.locator('#pilot').isVisible(), false);
       assert.equal(await p.locator('#identity').isVisible(), false);
@@ -115,6 +119,10 @@ try {
       active = false;
       revoked = true;
       await p.reload();
+      if (role === 'operator') {
+        await p.locator('#identity:visible').waitFor();
+        await p.locator('#login-mode').click();
+      }
       await p.locator('#access:visible').waitFor();
       assert.ok(!(await p.locator('body').innerText()).includes('Ajustar un título anterior'));
     }

@@ -11,6 +11,7 @@
 }
 #admin:empty,
 #admin .ad-feedback:empty,
+#admin .ad-help:empty,
 #admin .ad-rows:empty {
   display: none;
 }
@@ -202,6 +203,97 @@
   padding: 12px;
   border-radius: 8px;
   user-select: all;
+}
+#admin .ad-discovery {
+  margin: auto;
+  width: min(640px, calc(100% - 24px));
+  height: auto;
+  max-height: calc(100dvh - 24px);
+  border-radius: 18px;
+  box-shadow: 0 20px 70px #09242240;
+  padding: clamp(16px, 3vw, 28px);
+  color: var(--ad-ink);
+}
+#admin .ad-discovery[open] {
+  display: grid;
+  gap: 14px;
+  overflow-y: auto;
+}
+#admin .ad-discovery .ad-row:first-child > .ad-stack {
+  flex: 1;
+}
+#admin .ad-options {
+  display: grid;
+  align-content: start;
+  min-height: 110px;
+  max-height: min(44dvh, 440px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 6px;
+  padding: 4px;
+}
+#admin .ad-options label {
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  cursor: pointer;
+}
+#admin .ad-options label:hover {
+  border-color: var(--green);
+}
+#admin .ad-options label:has(:checked) {
+  background: var(--ad-tint);
+  border-color: var(--green);
+}
+#admin .ad-options input[type='checkbox'] {
+  width: 21px;
+  height: 21px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+#admin .ad-options label:has(:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+#admin .ad-options span,
+#admin .ad-selection {
+  font-size: 14px;
+  color: var(--quiet);
+  font-weight: 400;
+}
+#admin .ad-selection {
+  flex: 1 1 175px;
+}
+@media (max-height: 720px), (max-width: 520px) {
+  #admin .ad-discovery[open] {
+    gap: 8px;
+    padding: 12px;
+  }
+  #admin .ad-discovery h2 {
+    font-size: 19px;
+    line-height: 1.25;
+  }
+  #admin .ad-discovery small {
+    display: none;
+  }
+  #admin .ad-discovery .ad-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  #admin .ad-discovery button {
+    padding: 6px;
+    font-size: 14px;
+    line-height: 1.25;
+  }
+  #admin .ad-discovery .ad-row:last-child button {
+    flex: 1 1 150px;
+  }
 }
 @media (max-width: 960px) {
   #admin .ad-control {
