@@ -1,0 +1,29 @@
+{
+  "name": "zoolanding-qa",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "pilot": "node --use-system-ca scripts/preview.mjs",
+    "build": "node scripts/build.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudformation": "^3.1197.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1197.0",
+    "@aws-sdk/client-dynamodb": "^3.1197.0",
+    "@aws-sdk/client-lambda": "^3.1197.0",
+    "@aws-sdk/lib-dynamodb": "^3.1197.0",
+    "jsonc-parser": "^3.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3"
+  }
+}

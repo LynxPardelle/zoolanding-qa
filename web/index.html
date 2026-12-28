@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="es-MX" data-stage="__QA_STAGE__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>QA · ZooBeriah</title>
+    <link rel="stylesheet" href="/qa.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <span class="brand">ZooBeriah <b>QA</b></span>
+      <div id="controls"></div>
+    </header>
+    <main>
+      <p id="loading" role="status">Consultando el proyecto…</p>
+      <p id="alert" role="alert"></p>
+      <section id="login" class="box" hidden>
+        <small>Acceso privado</small>
+        <h1>Revisión de proyecto</h1>
+        <p id="intro">Inicia sesión con tu cuenta de QA para ver este proyecto.</p>
+        <form id="access" hidden>
+          <label
+            >Código de acceso
+            <input
+              name="code"
+              type="password"
+              required
+              autocomplete="current-password"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="70"
+              placeholder="Pega aquí tu código privado"
+            />
+          </label>
+          <button>Entrar al proyecto</button>
+          <p class="fine">
+            Usa el código que recibiste por separado. Si caducó, pide al equipo de ZooBeriah que lo renueve.
+          </p>
+        </form>
+        <form id="identity" hidden>
+          <label>Usuario<input required autocomplete="username" name="username" maxlength="100" /></label>
+          <label
+            >Contraseña<input
+              type="password"
+              required
+              name="password"
+              autocomplete="current-password"
+              maxlength="256"
+          /></label>
+          <button>Iniciar sesión</button>
+        </form>
+        <div id="pilot" hidden>
+          <button id="reporter">Entrar como cliente de prueba</button>
+          <button id="operator" class="secondary">Entrar como revisor de prueba</button>
+          <p class="fine">
+            Sesiones de desarrollo con cuentas temporales separadas. Los reportes permanecen en AWS. Utiliza
+            solo ejemplos ficticios.
+          </p>
+        </div>
+      </section>
+      <section id="report" class="box" hidden>
+        <small class="project"></small>
+        <h1>Pedir un cambio</h1>
+        <div id="receipt" role="status"></div>
+        <form id="capture">
+          <div class="pair">
+            <label>Página<select id="page" name="page"></select></label
+            ><label>Elemento<select name="target" id="target"></select></label>
+          </div>
+          <p id="context"></p>
+          <label
+            >¿Qué debería pasar?<textarea
+              name="expected"
+              rows="3"
+              required
+              maxlength="500"
+              placeholder="Ej. Cambiar el texto del botón a Ver servicios."
+            ></textarea>
+          </label>
+          <label
+            >¿Qué sucede ahora? (opcional)<textarea name="actual" rows="2" maxlength="500"></textarea>
+          </label>
+          <div class="pair">
+            <label
+              >Tipo<select name="kind">
+                <option value="change">Cambio</option>
+                <option value="bug">Problema</option>
+                <option value="idea">Sugerencia</option>
+              </select></label
+            >
+            <label
+              >Impacto<select name="impact">
+                <option value="low">Bajo</option>
+                <option value="medium" selected>Medio</option>
+                <option value="high">Alto</option>
+              </select></label
+            >
+          </div>
+          <p class="fine">
+            Evita datos privados, credenciales y enlaces. Se guardan estos campos y el contexto indicado.
+          </p>
+          <button>Revisar reporte →</button>
+        </form>
+        <div id="confirm" hidden></div>
+        <h2>Mis reportes</h2>
+        <div id="mine"></div>
+        <p class="fine" id="expiry"></p>
+      </section>
+      <section id="review" hidden>
+        <small class="project"></small>
+        <h1>Tablero de QA</h1>
+        <div class="filters">
+          <input
+            id="search"
+            type="search"
+            placeholder="Buscar folio, texto o responsable"
+            aria-label="Buscar tarea"
+          />
+          <select id="scope" aria-label="Página"></select
+          ><select id="impact" aria-label="Impacto">
+            <option value="">Todo impacto</option>
+            <option value="high">Alto</option>
+            <option value="medium">Medio</option>
+            <option value="low">Bajo</option>
+          </select>
+          <span id="count" role="status"></span>
+        </div>
+        <div id="board"></div>
+        <p class="fine">
+          Verificar una tarea no publica cambios. Solo las entregas preparadas por separado pueden pasar a
+          Logs of Change.
+        </p>
+      </section>
+    </main>
+    <dialog aria-labelledby="ticket">
+      <button id="dismiss" aria-label="Cerrar" class="secondary">×</button><small id="ticket"></small>
+      <div id="detail"></div>
+      <div id="question"></div>
+      <form id="edit">
+        <label>Estado<select name="status" id="status"></select></label>
+        <label>Responsable interno<input name="assignee" maxlength="60" placeholder="Equipo web" /></label>
+        <label>Nota privada o bloqueo<textarea name="note" rows="3" maxlength="500"></textarea></label>
+        <label
+          >Evidencia de pruebas<textarea
+            name="evidence"
+            rows="2"
+            maxlength="500"
+            placeholder="Versión, ambiente, rutas y resultado"
+          ></textarea>
+        </label>
+        <p id="help" class="fine"></p>
+        <button>Guardar tarea</button>
+      </form>
+      <p id="issue" role="alert"></p>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,23 @@
+import { build } from 'esbuild';
+import { zipSync } from 'fflate';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+await mkdir('.bundle', { recursive: true });
+const bundle = await build({
+  entryPoints: ['src/handler.mjs'],
+  write: false,
+  bundle: true,
+  alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
+  platform: 'node',
+  target: 'node24',
+  format: 'cjs',
+  minify: true,
+});
+const files = { 'index.js': bundle.outputFiles[0].contents };
+await writeFile('.bundle/index.cjs', files['index.js']);
+const { handler } = await import('../.bundle/index.cjs');
+if (typeof handler !== 'function') throw Error('Invalid Lambda bundle');
+for (const file of ['web/app.js', 'web/index.html', 'web/qa.css']) files[file] = await readFile(file);
+const zip = zipSync(files, { level: 7, mtime: new Date(2020, 0, 1) });
+await writeFile('.bundle/service.zip', zip);
+console.log('Lambda package', zip.length, 'bytes', createHash('sha256').update(zip).digest('hex'));
