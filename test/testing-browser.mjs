@@ -1,12 +1,13 @@
 // Browser contract test, synthetic values only. All requests terminate inside the test.
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 const origin = 'https://portal.example.invalid';
 import { credentials } from '../scripts/testing-access.mjs';
 import { resolveProject } from '../src/catalog.mjs';
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const safari = process.argv.includes('--webkit');
+const browser = safari ? await webkit.launch() : await chromium.launch({ channel: 'chrome', headless: true });
 const project = resolveProject('zooberiah', 'testing');
 try {
   for (const width of [1440, 390, 320]) {
@@ -41,6 +42,13 @@ try {
               'admin.css': 'text/css',
             }[file] + '; charset=utf-8',
         });
+      }
+      if (req.method() === 'POST') {
+        const headers = await req.allHeaders();
+        if (headers.origin !== origin || headers.referer) {
+          errors.push('Expected an exact origin and no referrer.');
+          return route.fulfill({ status: 403, json: {} });
+        }
       }
       if (name === 'api/login') {
         const input = req.postDataJSON();

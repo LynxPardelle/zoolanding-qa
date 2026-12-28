@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 import { changeClient, publicClients } from '../src/clients.mjs';
 import { configure } from '../src/landings.mjs';
 
@@ -228,7 +228,9 @@ async function exercise(context, width) {
   assert.deepEqual(errors, []);
 }
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = process.argv.includes('--webkit')
+  ? await webkit.launch()
+  : await chromium.launch({ channel: 'chrome', headless: true });
 try {
   for (const width of [1440, 740, 390, 320]) {
     const context = await browser.newContext({
