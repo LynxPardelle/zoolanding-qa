@@ -1,0 +1,36 @@
+name: QA manual deployment
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qa-deploy-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/development' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'production' || github.ref_name }}
+    permissions:
+      id-token: write
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts && npm test && npm run build
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ vars.QA_DEPLOY_ROLE }}
+      - name: Deploy the selected branch tip only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE: ${{ github.ref_name == 'main' && 'production' || github.ref_name }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          node scripts/deploy.mjs "$STAGE"

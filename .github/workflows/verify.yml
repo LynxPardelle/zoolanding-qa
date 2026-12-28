@@ -1,0 +1,40 @@
+name: QA validation
+on:
+  push:
+    branches: [development, testing, main]
+  pull_request:
+    branches: [development, testing, main]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require the promotion chain
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          case "$BASE" in
+            testing) test "$HEAD" = development && test "$SOURCE" = "$GITHUB_REPOSITORY" || exit 1 ;;
+            main) test "$HEAD" = testing && test "$SOURCE" = "$GITHUB_REPOSITORY" || exit 1 ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate code when present
+        run: |
+          if test ! -f package.json; then
+            test ! -d src && test ! -d web && test ! -d infra
+            exit
+          fi
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+          npm audit --omit=dev --audit-level=high

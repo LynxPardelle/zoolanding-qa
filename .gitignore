@@ -1,0 +1,14 @@
+node_modules/
+.bundle/
+Output/
+logs/
+*.log
+*.zip
+.env*
+*.local.*
+.private/
+coverage/
+*.db
+*.sqlite*
+*.pem
+*.key

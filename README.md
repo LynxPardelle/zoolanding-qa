@@ -1,0 +1,15 @@
+# ZooLanding QA
+
+Private change requests for websites and software. A reporter picks a catalogued element, reviews the proposed change and receives a ticket. An operator triages it on a private board. The code is public. Organizations, tickets, credentials, memberships, evidence and customer discussions stay out of the repository.
+
+## Environments
+
+| Branch | Environment | Purpose |
+| --- | --- | --- |
+| development | development | Isolated pilot with synthetic users |
+| testing | testing | Acceptance testing after promotion |
+| main | production | Approved releases only |
+
+Start with the [development branch](https://github.com/LynxPardelle/zoolanding-qa/tree/development) for the implementation and pilot instructions. The initial main and testing branches are a bootstrap only. Each promotion requires its own pull request. A code push does not automatically deploy.
+
+The QA service owns the private backlog. Confirmed proposals from an authorized Solicitudes reviewer can become individual QA tasks. Only completed, verified work is eligible for a separate operator-reviewed draft in [Logs of Change](https://github.com/LynxPardelle/logs-of-change). QA has no authority to accept or publish deliveries.
