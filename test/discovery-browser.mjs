@@ -6,7 +6,17 @@ import { configure } from '../src/landings.mjs';
 
 const origin = 'https://qa.example.invalid';
 const assets = new Map(
-  ['index.html', 'app.js', 'admin.js', 'qa.css', 'admin.css'].map((name) => [
+  [
+    'index.html',
+    'app.js',
+    'alerts.js',
+    'alerts.css',
+    'screenshot.js',
+    'screenshot.css',
+    'admin.js',
+    'qa.css',
+    'admin.css',
+  ].map((name) => [
     name === 'index.html' ? '/board' : '/' + name,
     {
       body: readFileSync(new URL('../web/' + name, import.meta.url), 'utf8').replace(

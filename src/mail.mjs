@@ -74,3 +74,103 @@ export function sender(
     ensure(res.MessageId);
   };
 }
+
+const statusLabels = {
+  new: 'Nuevo',
+  doing: 'En curso',
+  blocked: 'Bloqueado',
+  verify: 'En pruebas',
+  done: 'Verificado',
+};
+export function noticeMessage(origin, { email, kind, code, scope, domain, project, id, status }) {
+  const portal = new URL(origin);
+  ensure(
+    origin === portal.origin &&
+      portal.protocol === 'https:' &&
+      portal.hostname.startsWith('qa-test.') &&
+      domainName(portal.hostname) &&
+      !portal.port &&
+      domainName(domain) &&
+      usableAddress(email),
+  );
+  ensure(['team', 'client'].includes(scope));
+  const team = scope === 'team',
+    verification = kind === 'verify';
+  let heading, body, link;
+  if (verification) {
+    ensure(typeof code === 'string' && /^\d{8}$/.test(code));
+    heading = 'Confirma tus avisos por correo';
+    body =
+      'Escribe ' +
+      code +
+      ' en Avisos por correo para activar ' +
+      (team ? 'los avisos del equipo' : 'el seguimiento de tus reportes') +
+      ' en ' +
+      domain +
+      '. El código dura hasta 10 minutos. No lo compartas. Si no lo solicitaste, ignora este mensaje.';
+  } else {
+    ensure(
+      typeof id === 'string' &&
+        /^QA-\d{3}$/.test(id) &&
+        typeof project === 'string' &&
+        /^[a-z0-9-]{1,50}$/.test(project) &&
+        Object.hasOwn(statusLabels, status),
+    );
+    ensure((team ? ['report', 'answer'] : ['receipt', 'ask', 'status']).includes(kind));
+    heading =
+      id +
+      ' · ' +
+      {
+        report: 'Nuevo reporte',
+        answer: 'El cliente respondió',
+        ask: 'El equipo necesita tu respuesta',
+        receipt: 'Recibimos tu reporte',
+        status: 'Cambio de estado',
+      }[kind];
+    body =
+      domain +
+      ' · ' +
+      statusLabels[status] +
+      '. Entra al portal para consultar el reporte y la conversación. Si tu sesión terminó, usa tu acceso habitual.';
+    link = origin + (team ? '/board' : '/report') + '?project=' + project + '#ticket=' + id;
+  }
+  const footer = verification
+    ? 'ZooBeriah QA · Verificación de correo'
+    : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
+  const html =
+    '<html lang="es"><body style="background:#f3f6f3;color:#132e32;padding:20px;font:16px/1.55 Arial,sans-serif"><div style="background:white;padding:24px;border-radius:14px;max-width:510px;margin:auto"><strong style="color:#00645a">ZooBeriah · QA</strong><h1 style="font-size:24px;line-height:1.2">' +
+    heading +
+    '</h1><p>' +
+    body +
+    '</p>' +
+    (link
+      ? '<p><a style="background:#00645a;color:white;padding:12px 20px;border-radius:8px;display:inline-block;text-decoration:none" href="' +
+        link +
+        '">Ver reporte</a></p>'
+      : '') +
+    '<p style="font-size:14px;color:#4b6564">' +
+    footer +
+    '</p></div></body></html>';
+  const part = (Data) => ({ Charset: 'UTF-8', Data });
+  return {
+    FromEmailAddress: 'qa@' + portal.hostname,
+    Destination: { ToAddresses: [email] },
+    Content: {
+      Simple: {
+        Subject: part(heading + ' · ZooBeriah QA'),
+        Body: { Text: part([heading, body, link, footer].filter(Boolean).join('\n\n')), Html: part(html) },
+      },
+    },
+  };
+}
+export function notifier(
+  origin,
+  client = new SESv2Client({ region: 'us-east-1', maxAttempts: 1, ignoreConfiguredEndpointUrls: true }),
+) {
+  return async (input) => {
+    const accepted = await client.send(new SendEmailCommand(noticeMessage(origin, input)), {
+      abortSignal: AbortSignal.timeout(3000),
+    });
+    ensure(accepted.MessageId);
+  };
+}

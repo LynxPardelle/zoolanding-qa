@@ -36,7 +36,19 @@ try {
         u = new URL(req.url());
       if (u.origin !== host) return route.abort();
       const file = u.pathname.slice(1);
-      if (['board', 'app.js', 'admin.js', 'qa.css', 'admin.css'].includes(file)) {
+      if (
+        [
+          'board',
+          'app.js',
+          'alerts.js',
+          'alerts.css',
+          'screenshot.js',
+          'screenshot.css',
+          'admin.js',
+          'qa.css',
+          'admin.css',
+        ].includes(file)
+      ) {
         const path = file === 'board' ? 'index.html' : file;
         const text = await readFile(new URL('../web/' + path, import.meta.url), 'utf8');
         return route.fulfill({

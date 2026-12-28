@@ -1,3 +1,5 @@
+import { createScreenshot, previewShot } from './screenshot.js';
+import { mountAlerts } from './alerts.js';
 import { mountAdmin, clearAdmin } from './admin.js';
 const q = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -48,6 +50,51 @@ function select(n, pairs, value) {
 const capture = q('#capture'),
   dialog = q('dialog'),
   edit = q('#edit');
+const attachment = q('#attachment'),
+  alertsRoot = q('#alerts');
+let screenshot, clearAlerts;
+function showAttachment(ticket) {
+  if (!ticket.hasScreenshot) return [];
+  const area = el('div');
+  const view = button(
+    'Ver captura',
+    () =>
+      run(async () => {
+        const current = state;
+        const data = await api('screenshot', { id: ticket.id });
+        if (current !== state || !area.isConnected) return;
+        const hide = button(
+          'Ocultar captura',
+          () => {
+            area.replaceChildren(view);
+            view.focus();
+          },
+          'secondary',
+        );
+        area.replaceChildren(previewShot(data.screenshot), hide);
+        hide.focus({ preventScroll: true });
+      }),
+    'secondary',
+  );
+  area.append(view);
+  return [area];
+}
+function focusTicket(owner) {
+  const requested = /^#ticket=(QA-\d{3})$/.exec(location.hash);
+  if (!requested) return;
+  const ticket = state.tickets.find((t) => t.id === requested[1]);
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!ticket) {
+    q('#alert').textContent = 'El folio no está disponible para esta cuenta. Comprueba tu acceso.';
+    return;
+  }
+  if (owner) inspect(ticket);
+  else {
+    const row = document.getElementById('report-' + ticket.id);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'start' });
+  }
+}
 const channels = new BroadcastChannel('qa-session');
 const width = Number(params.get('width') || window.innerWidth);
 const pinNames = ['pinX', 'pinY', 'pinWidth', 'pinHeight'];
@@ -207,6 +254,11 @@ const context = (t) =>
   );
 function reset() {
   epoch++;
+  clearAlerts?.();
+  clearAlerts = undefined;
+  alertsRoot.replaceChildren();
+  alertsRoot.hidden = attachment.hidden = true;
+  screenshot?.reset();
   clearAdmin();
   q('#admin').replaceChildren();
   q('#admin').hidden = true;
@@ -366,6 +418,14 @@ async function load() {
       }),
     ),
   );
+  clearAlerts?.();
+  alertsRoot.hidden = !state.alerts;
+  clearAlerts = state.alerts
+    ? mountAlerts({ root: alertsRoot, alerts: state.alerts, api, load, run })
+    : undefined;
+  attachment.hidden = owner || !state.screenshots;
+  if (!attachment.hidden) screenshot ??= createScreenshot(attachment);
+  else screenshot?.reset();
   if (!owner || !state.admin) clearAdmin();
   q('#admin').replaceChildren();
   q('#admin').hidden = !owner || !state.admin;
@@ -395,6 +455,7 @@ async function load() {
       q('#scope').value,
     );
     board();
+    if (initial) focusTicket(true);
     return;
   }
   if (initial) {
@@ -430,6 +491,7 @@ async function load() {
   }
   currentPin();
   reports();
+  if (initial) focusTicket(false);
   if (testing && result.endsAt)
     q('#expiry').textContent = 'La ronda de revisión termina el ' + format(result.endsAt * 1000) + '.';
 }
@@ -447,10 +509,13 @@ function reports() {
   mine.replaceChildren();
   for (const t of state.tickets.slice().reverse()) {
     const item = el('article');
+    item.id = 'report-' + t.id;
+    item.tabIndex = -1;
     item.append(
       el('strong', t.id + ' · ' + states[t.status]),
       el('p', context(t), 'origin'),
       ...pinSummary(t),
+      ...showAttachment(t),
       el('p', t.expected),
     );
     for (const pair of t.clarifications || []) {
@@ -480,6 +545,19 @@ capture.onsubmit = (e) => {
   e.preventDefault();
   if (pending) return;
   const input = { ...Object.fromEntries(new FormData(capture)), width, ...currentPin() };
+  if (!attachment.hidden && screenshot) {
+    if (screenshot.busy())
+      return message({
+        status: 400,
+        message: 'Espera a que termine la captura o completa la marca. Pulsa Escape para cancelarla.',
+      });
+    try {
+      const data = screenshot.read();
+      if (data) input.screenshot = data;
+    } catch (error) {
+      return message({ status: 400, message: error.message });
+    }
+  }
   if (previous !== JSON.stringify(input)) {
     nonce = crypto.randomUUID();
     previous = JSON.stringify(input);
@@ -489,12 +567,19 @@ capture.onsubmit = (e) => {
     el('h2', 'Revisa tu solicitud'),
     el('p', context(input)),
     ...pinSummary(input),
+    ...(input.screenshot
+      ? [el('strong', 'Comprueba que la captura no muestre datos privados.'), previewShot(input.screenshot)]
+      : []),
     el('strong', labels[input.kind] + ' · Impacto ' + labels[input.impact]),
     el('p', input.expected),
     el('p', input.actual),
     button('Enviar reporte', () =>
       run(async () => {
+        const current = state;
         const receipt = await api('report', input, nonce);
+        if (current !== state) return;
+        screenshot?.reset();
+        pane.replaceChildren();
         previous = nonce = undefined;
         forgetPin();
         pane.hidden = true;
@@ -508,6 +593,7 @@ capture.onsubmit = (e) => {
     button(
       'Editar',
       () => {
+        pane.replaceChildren();
         pane.hidden = true;
         capture.hidden = false;
       },
@@ -548,6 +634,7 @@ function board() {
         top,
         el('span', pageOf(t).title + ' · ' + targetOf(t).label, 'origin'),
         ...pinSummary(t, 'card'),
+        ...(t.hasScreenshot ? [el('span', 'Captura adjunta', 'by')] : []),
         el('strong', t.expected),
         ...(t.clientAlias ? [el('span', 'Cliente · ' + t.clientAlias, 'by')] : []),
         el('span', labels[t.kind] + ' · ' + (t.assignee || 'Sin asignar'), 'by'),
@@ -566,6 +653,7 @@ function inspect(t) {
   detail.replaceChildren(
     el('p', context(t) + ' · ' + format(t.updatedAt), 'origin'),
     ...pinSummary(t, 'detail'),
+    ...showAttachment(t),
     ...(t.clientAlias ? [el('strong', 'Cliente · ' + t.clientAlias)] : []),
     el('h3', 'Resultado esperado'),
     el('p', t.expected),
