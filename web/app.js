@@ -455,7 +455,7 @@ async function load() {
       q('#scope').value,
     );
     board();
-    if (initial) focusTicket(true);
+    if (!dialog.open) focusTicket(true);
     return;
   }
   if (initial) {
@@ -491,7 +491,7 @@ async function load() {
   }
   currentPin();
   reports();
-  if (initial) focusTicket(false);
+  focusTicket(false);
   if (testing && result.endsAt)
     q('#expiry').textContent = 'La ronda de revisión termina el ' + format(result.endsAt * 1000) + '.';
 }
@@ -794,6 +794,23 @@ function init() {
   run(load);
 }
 channels.onmessage = init;
+// Email apps can reuse an existing tab. A fragment-only navigation does
+// not rerun init. Refresh the authorized list before locating the ticket.
+window.addEventListener('hashchange', () => {
+  if (!state || !/^#ticket=QA-\d{3}$/.test(location.hash)) return;
+  const replying = Array.from(document.querySelectorAll('#mine textarea')).some((field) => field.value);
+  const editing = document.querySelector(
+    '#ad-settings:not([hidden]), #qa-alerts-panel:not([hidden]), #personal:not([hidden]), dialog[open]',
+  );
+  if (replying || editing || pending) {
+    message({
+      status: 409,
+      message: 'Termina tus cambios, cierra el editor y pulsa Actualizar para abrir el folio.',
+    });
+    return;
+  }
+  run(load);
+});
 window.addEventListener('pagehide', reset);
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) init();
