@@ -1,10 +1,13 @@
 name: QA validation
-on:
-  workflow_dispatch:
-  push:
-    branches: [development, testing, main]
+"on":
   pull_request:
-    branches: [development, testing, main]
+  push:
+    branches:
+      - development
+      - testing
+      - main
+      - 'feature/**'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -38,4 +41,5 @@ jobs:
           npm ci --ignore-scripts
           npm test
           npm run build
+          node test/testing-browser.mjs
           npm audit --omit=dev --audit-level=high
