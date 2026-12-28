@@ -1,0 +1,37 @@
+[
+  {
+    "id": "zooberiah",
+    "tenant": "zoo",
+    "title": "ZooBeriah Systems",
+    "stages": ["development"],
+    "pages": [
+      {
+        "id": "home",
+        "title": "Inicio",
+        "path": "/",
+        "controls": [
+          ["heroTitle", "Texto", "Título principal"],
+          ["heroPrimaryAction", "Botón", "Explorar consultoría B2B"],
+          ["heroSecondaryAction", "Botón", "Probar un pedido"]
+        ]
+      },
+      {
+        "id": "sites",
+        "title": "Sitios web",
+        "path": "/sitios-web",
+        "controls": [
+          ["landingFilters", "Formulario", "Filtros"],
+          ["landingApply", "Botón", "Buscar"],
+          ["landingReset", "Botón", "Restablecer"]
+        ]
+      }
+    ]
+  },
+  {
+    "id": "example",
+    "tenant": "sandbox",
+    "title": "Ejemplo de aplicación",
+    "stages": ["development"],
+    "pages": [{ "id": "home", "title": "Inicio", "path": "/", "controls": [["save", "Botón", "Guardar"]] }]
+  }
+]

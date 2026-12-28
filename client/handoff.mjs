@@ -5,6 +5,7 @@ export function qaDestination(config, { page, target = 'page', width }) {
   if (
     !config?.enabled ||
     !id(config.project) ||
+    !/^[a-z][a-z0-9-]{0,49}$/.test(config.project) ||
     !id(page) ||
     !id(target) ||
     !Number.isInteger(width) ||
