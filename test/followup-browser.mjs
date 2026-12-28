@@ -260,6 +260,12 @@ async function exercise(width) {
     const article = page.locator('#report-QA-001');
     await page.locator('#report-QA-001:focus').waitFor();
     assert.ok(!new URL(page.url()).hash);
+    await page.locator('#capture [name=expected]').fill('Borrador sin enviar');
+    await page.evaluate(() => {
+      location.hash = 'ticket=QA-001';
+    });
+    await page.waitForFunction(() => location.hash === '' && document.activeElement?.id === 'report-QA-001');
+    assert.equal(await page.locator('#capture [name=expected]').inputValue(), 'Borrador sin enviar');
     await view(article, 0);
     await logout();
 
@@ -271,6 +277,12 @@ async function exercise(width) {
     await view(page.locator('#detail'), 1);
     await page.locator('#dismiss').click();
     await page.locator('#detail .shot-view').waitFor({ state: 'detached' });
+    await page.evaluate(() => {
+      location.hash = 'ticket=QA-001';
+    });
+    await page.locator('dialog[open] #ticket').getByText('QA-001', { exact: false }).waitFor();
+    assert.ok(!new URL(page.url()).hash);
+    await page.locator('#dismiss').click();
     await alerts();
     await logout();
     assert.equal(failures, 0);
