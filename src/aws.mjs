@@ -13,11 +13,12 @@ import {
   DeleteCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { Refusal, ensure } from './validation.mjs';
+import { Refusal, ensure, hash } from './validation.mjs';
 import { REGISTRY, rootPk } from './landings.mjs';
 import { guardMembership } from './administrator.mjs';
 import { latestKey, openings } from './invitation.mjs';
-import { sender } from './mail.mjs';
+import { keys as alertKeys } from './alerts.mjs';
+import { sender, notifier } from './mail.mjs';
 const seconds = () => Math.floor(Date.now() / 1000);
 export function aws(config) {
   const TableName = config.QA_TABLE;
@@ -37,6 +38,7 @@ export function aws(config) {
     stage: config.QA_STAGE,
     origin: config.QA_ORIGIN,
     send: config.QA_STAGE === 'testing' ? sender(config.QA_ORIGIN) : undefined,
+    notify: config.QA_STAGE === 'testing' ? notifier(config.QA_ORIGIN) : undefined,
     auth: {
       current,
       async login(Username, PASSWORD, forChange = false) {
@@ -79,8 +81,8 @@ export function aws(config) {
       },
     },
     store: {
-      async limit(pk, limit) {
-        const minute = Math.floor(seconds() / 60);
+      async limit(pk, limit, duration = 60) {
+        const minute = Math.floor(seconds() / duration);
         try {
           await ddb.send(
             new UpdateCommand({
@@ -89,7 +91,7 @@ export function aws(config) {
               UpdateExpression: 'SET #t = :t ADD #n :one',
               ConditionExpression: 'attribute_not_exists(#n) OR #n < :max',
               ExpressionAttributeNames: { '#t': 'ttl', '#n': 'attempts' },
-              ExpressionAttributeValues: { ':t': minute * 60 + 180, ':one': 1, ':max': limit },
+              ExpressionAttributeValues: { ':t': (minute + 1) * duration + 120, ':one': 1, ':max': limit },
             }),
           );
         } catch (e) {
@@ -124,10 +126,25 @@ export function aws(config) {
       async manage(options) {
         await ddb.send(new TransactWriteCommand(adminTransaction(TableName, options)));
       },
-      async save(record, session, member, event, registryVersion) {
+      async preferences(options) {
+        await ddb.send(new TransactWriteCommand(preferencesTransaction(TableName, options)));
+      },
+      async delivery(Key, version, unconfirmed) {
+        await ddb.send(
+          new UpdateCommand({
+            TableName,
+            Key,
+            ConditionExpression: '#v = :v',
+            UpdateExpression: 'SET #u = :u',
+            ExpressionAttributeNames: { '#v': 'version', '#u': 'unconfirmed' },
+            ExpressionAttributeValues: { ':v': version, ':u': unconfirmed },
+          }),
+        );
+      },
+      async save(record, session, member, event, registryVersion, shot) {
         await ddb.send(
           new TransactWriteCommand(
-            boardTransaction(TableName, record, session, member, event, registryVersion),
+            boardTransaction(TableName, record, session, member, event, registryVersion, shot),
           ),
         );
       },
@@ -135,10 +152,8 @@ export function aws(config) {
   };
 }
 
-// Verify the exact grant and window again in the same transaction as the board and audit event.
-export function boardTransaction(TableName, record, session, member, event, registryVersion) {
+function accessChecks(TableName, session, member, pk, registryVersion) {
   const now = seconds();
-  const { version, ttl, pk } = record;
   const { grantVersion } = session;
   const check = {
     TableName,
@@ -152,15 +167,7 @@ export function boardTransaction(TableName, record, session, member, event, regi
       ...(grantVersion === undefined ? {} : { ':grant': grantVersion }),
     },
   };
-  const insert = { ConditionExpression: 'attribute_not_exists(pk)' };
-  const update = {
-    ConditionExpression: '#v = :old' + (ttl === undefined ? '' : ' AND #t = :end AND #t > :now'),
-    ExpressionAttributeNames: { '#v': 'version', ...(ttl === undefined ? {} : { '#t': 'ttl' }) },
-    ExpressionAttributeValues: {
-      ':old': version,
-      ...(ttl === undefined ? {} : { ':end': ttl, ':now': now }),
-    },
-  };
+
   const items = [
     { ConditionCheck: { ...check, Key: { pk: session.pk, sk: session.sk } } },
     {
@@ -177,6 +184,30 @@ export function boardTransaction(TableName, record, session, member, event, regi
         ExpressionAttributeValues: { ...check.ExpressionAttributeValues, ':active': true },
       },
     },
+  ];
+  items[1].ConditionCheck = guardMembership(items[1].ConditionCheck, session);
+  if (session.invitation) items.push(invitationGuard(TableName, pk, session));
+
+  if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
+  return items;
+}
+
+// Verify the exact grant and window again in the same transaction as the board and audit event.
+export function boardTransaction(TableName, record, session, member, event, registryVersion, shot) {
+  const now = seconds();
+  const { version, ttl, pk } = record;
+
+  const insert = { ConditionExpression: 'attribute_not_exists(pk)' };
+  const update = {
+    ConditionExpression: '#v = :old' + (ttl === undefined ? '' : ' AND #t = :end AND #t > :now'),
+    ExpressionAttributeNames: { '#v': 'version', ...(ttl === undefined ? {} : { '#t': 'ttl' }) },
+    ExpressionAttributeValues: {
+      ':old': version,
+      ...(ttl === undefined ? {} : { ':end': ttl, ':now': now }),
+    },
+  };
+  const items = [
+    ...accessChecks(TableName, session, member, pk),
     { Put: { TableName, Item: { ...record, version: version + 1 }, ...(version === 0 ? insert : update) } },
     {
       Put: {
@@ -207,8 +238,18 @@ export function boardTransaction(TableName, record, session, member, event, regi
           },
     );
   }
-  items[1].ConditionCheck = guardMembership(items[1].ConditionCheck, session);
-  if (session.invitation) items.push(invitationGuard(TableName, pk, session));
+  if (shot) {
+    ensure(
+      ttl &&
+        shot.ttl === ttl &&
+        shot.pk === pk &&
+        shot.sk === 'SHOT#' + event.ticket &&
+        event.action === 'report' &&
+        shot.bytes instanceof Uint8Array &&
+        shot.bytes.length <= 245760,
+    );
+    items.push({ Put: { TableName, Item: shot, ...insert } });
+  }
   if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
   return { TransactItems: items };
 }
@@ -336,6 +377,10 @@ export function adminTransaction(
           : fresh),
       },
     });
+    if (prior && registry.followup === true) {
+      for (const Key of alertKeys(roster.pk, hash(roster.pk + '#' + prior.sub)))
+        items.push({ Delete: { TableName, Key } });
+    }
     if (member.active)
       items.push({
         ConditionCheck: {
@@ -429,5 +474,48 @@ export function acceptTransaction(TableName, { pk, entry, session, previous, reg
     { Put: { TableName, Item: session, ConditionExpression: 'attribute_not_exists(pk)' } },
   ];
   if (previous) items.push({ Delete: { TableName, Key: previous } });
+  return { TransactItems: items };
+}
+
+export function preferencesTransaction(TableName, { session, grant, pk, window, version, changes, event }) {
+  const items = accessChecks(TableName, session, grant, pk, version);
+  const required = window
+    ? {
+        ConditionExpression: '#e = :e AND #e > :now',
+        ExpressionAttributeNames: { '#e': 'endsAt' },
+        ExpressionAttributeValues: { ':e': window.endsAt, ':now': seconds() },
+      }
+    : { ConditionExpression: 'attribute_not_exists(pk)' };
+  items.push({ ConditionCheck: { TableName, Key: { pk, sk: 'PILOT_WINDOW' }, ...required } });
+  const owner = session.manager ? 'team' : hash(pk + '#' + session.sub);
+  const allowed = alertKeys(pk, owner).map((x) => x.sk);
+  for (const { key, prior, item } of changes) {
+    ensure(key.pk === pk && allowed.includes(key.sk));
+    const checks = prior
+      ? {
+          ConditionExpression: '#v=:v',
+          ExpressionAttributeNames: { '#v': 'version' },
+          ExpressionAttributeValues: { ':v': prior },
+        }
+      : { ConditionExpression: 'attribute_not_exists(pk)' };
+    if (item) {
+      ensure(
+        item.pk === pk &&
+          item.sk === key.sk &&
+          item.sub === session.sub &&
+          item.grantVersion === session.grantVersion &&
+          item.ttl > seconds() &&
+          item.ttl <= (window?.endsAt ?? Infinity),
+      );
+      items.push({ Put: { TableName, Item: item, ...checks } });
+    } else items.push({ Delete: { TableName, Key: key, ...checks } });
+  }
+  items.push({
+    Put: {
+      TableName,
+      Item: { ...event, pk, sk: 'AUDIT#' + crypto.randomUUID() },
+      ConditionExpression: 'attribute_not_exists(pk)',
+    },
+  });
   return { TransactItems: items };
 }

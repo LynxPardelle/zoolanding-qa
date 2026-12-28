@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createService } from '../src/service.mjs';
-import { adminTransaction, boardTransaction, acceptTransaction } from '../src/aws.mjs';
+import { sample, encode } from './jpeg-fixture.mjs';
+import { noticeMessage } from '../src/mail.mjs';
+import { keys } from '../src/alerts.mjs';
+import { hash } from '../src/validation.mjs';
+import {
+  adminTransaction,
+  boardTransaction,
+  acceptTransaction,
+  preferencesTransaction,
+} from '../src/aws.mjs';
 import { resolveProject } from '../src/catalog.mjs';
 import { REGISTRY, rootPk } from '../src/landings.mjs';
 import { credentials } from '../scripts/testing-access.mjs';
@@ -22,7 +31,7 @@ const report = {
 const internal = { assignee: 'Equipo B', note: 'Revisión interna', evidence: 'Vista móvil verificada' };
 const seconds = () => Math.floor(Date.now() / 1000);
 
-function fixture(stage = 'development', send) {
+function fixture(stage = 'development', send, notify) {
   const rows = new Map();
   const counters = new Map();
   const events = [];
@@ -48,6 +57,25 @@ function fixture(stage = 'development', send) {
       const count = counters.get(bucket) ?? 0;
       if (count >= max) throw new Refusal(429, 'Límite de prueba.');
       counters.set(bucket, count + 1);
+    },
+    async preferences(options) {
+      const { TransactItems } = preferencesTransaction('fixture', options);
+      const checks = TransactItems.filter((x) => x.ConditionCheck);
+      assert.ok(checks.some((x) => x.ConditionCheck.Key.sk === 'AUTH'));
+      assert.ok(checks.some((x) => x.ConditionCheck.Key.sk === 'PILOT_WINDOW'));
+      assert.ok(checks.some((x) => x.ConditionCheck.Key.sk === REGISTRY.sk));
+      for (const { key: target, prior } of options.changes)
+        if (rows.get(key(target))?.version !== prior)
+          throw Object.assign(new Error(), { name: 'TransactionCanceledException' });
+      for (const { Put, Delete } of TransactItems) {
+        if (Put) rows.set(key(Put.Item), structuredClone(Put.Item));
+        if (Delete) rows.delete(key(Delete.Key));
+      }
+      events.push(structuredClone(options.event));
+    },
+    async delivery(k, v, unconfirmed) {
+      const item = rows.get(key(k));
+      if (item?.version === v) item.unconfirmed = unconfirmed;
     },
     async accept(options) {
       const { TransactItems } = acceptTransaction('fixture', options);
@@ -80,12 +108,13 @@ function fixture(stage = 'development', send) {
       ) {
         throw Object.assign(new Error(), { name: 'TransactionCanceledException' });
       }
-      for (const { Put } of TransactItems) {
+      for (const { Put, Delete } of TransactItems) {
+        if (Delete) rows.delete(key(Delete.Key));
         if (Put) rows.set(key(Put.Item), structuredClone(Put.Item));
       }
       events.push(structuredClone(event));
     },
-    async save(record, session, grant, event, registryVersion) {
+    async save(record, session, grant, event, registryVersion, shot) {
       const membership = rows.get(key(grant));
       const active = rows.get(key(session));
       const version = rows.get(key(record))?.version ?? 0;
@@ -110,6 +139,11 @@ function fixture(stage = 'development', send) {
       }
       if (stage === 'testing' && version === 0)
         rows.set(key(windowKey), { ...windowKey, endsAt: record.ttl });
+      if (shot) {
+        const tx = boardTransaction('fixture', record, session, grant, event, registryVersion, shot);
+        assert.ok(tx.TransactItems.some((r) => r.Put?.Item === shot));
+        rows.set(key(shot), structuredClone(shot));
+      }
       rows.set(key(record), structuredClone({ ...record, version: version + 1 }));
       events.push(structuredClone(event));
     },
@@ -125,7 +159,7 @@ function fixture(stage = 'development', send) {
   grant('ops', 'operator');
   grant('one', 'reporter', 'example');
   grant('ops', 'operator', 'example');
-  const api = createService({ store, auth, origin, stage, send });
+  const api = createService({ store, auth, origin, stage, send, notify });
 
   async function call(name, user, input = {}, options = {}) {
     const { code = 200, headers, ...rest } = options;
@@ -588,8 +622,8 @@ const landing = {
 const create = { action: 'create', alias: 'Cliente-01', days: 7, version: 0 };
 const config = (site) => ({ config: JSON.stringify(site) });
 
-async function administration(send) {
-  const f = fixture('testing', send);
+async function administration(send, notify) {
+  const f = fixture('testing', send, notify);
   await f.store.put({ ...REGISTRY, landingOrigin, projects: [landing], version: 1 });
   const managerGrant = f.grant('admin', 'operator');
   managerGrant.manageLandings = true;
@@ -926,4 +960,144 @@ test('pausing a landing blocks use, session replacement deletes previous login, 
   await open(0, 403);
   await send({}, 409);
   await call('state', invited, {}, { code: 403 });
+});
+
+async function followup() {
+  const sent = [];
+  const f = await administration(
+    async () => {},
+    async (input) => {
+      if (f.fail) throw Error();
+      noticeMessage('https://qa-test.example.test', input);
+      sent.push(input);
+    },
+  );
+  const { store, login, call, manager } = f;
+  const reporter = await login('one');
+  const edit = (user, action, input = {}, code = 200) => call('alerts', user, { action, ...input }, { code });
+  await edit(reporter, 'request', { email: 'test@example.test' }, 403);
+  await store.put({ ...(await store.get(REGISTRY)), followup: true, invitations: true, version: 2 });
+  const activate = async (user) => {
+    await edit(user, 'request', { email: (user === manager ? 'team' : 'client') + '@example.test' });
+    const proof = sent.at(-1);
+    assert.equal(proof.kind, 'verify');
+    await edit(user, 'confirm', { code: proof.code });
+    assert.ok((await call('state', user)).alerts.active);
+  };
+  return Object.assign(f, { sent, edit, reporter, activate });
+}
+
+test('an optional screenshot is scoped, metadata-free, outside the board and saved with the receipt and deadline', async () => {
+  const { call, login, reporter, post, manager, store, first, events } = await followup();
+  const screenshot = encode(sample());
+  const data = { ...report, screenshot },
+    key = randomUUID();
+  const { id } = await post(reporter, data, key);
+  assert.equal((await post(reporter, data, key)).id, id);
+  await post(reporter, report, key, 409);
+  await post(reporter, { ...report, screenshot: 'bad' }, undefined, 400);
+  await post(reporter, { ...report, screenshot: 'a'.repeat(340000) }, undefined, 413);
+  const publicView = await call('state', reporter);
+  assert.ok(publicView.screenshots && publicView.tickets[0].hasScreenshot);
+  for (const user of [reporter, manager, await login('ops')]) {
+    assert.ok((await call('screenshot', user, { id })).screenshot === screenshot);
+  }
+  const second = await login('two');
+  await call('screenshot', second, { id }, { code: 404 });
+  await call('screenshot', manager, { id, owner: 'fake' }, { code: 400 });
+  assert.equal((await call('state', second)).tickets.length, 0);
+  const board = await store.get({ pk: first.pk, sk: 'BOARD' });
+  const shot = await store.get({ pk: first.pk, sk: 'SHOT#' + id });
+  assert.ok(shot.bytes instanceof Uint8Array && shot.ttl === board.ttl);
+  assert.ok(!JSON.stringify([publicView, events, board]).includes(screenshot));
+  await store.put({ ...shot, ttl: seconds() - 1 });
+  await call('screenshot', reporter, { id }, { code: 404 });
+});
+
+test('only confirmed per-project inboxes receive content-free alerts, never duplicates, imports or notes', async () => {
+  const { call, reporter, post, manager, activate, sent, events, edit, login } = await followup();
+  await activate(reporter);
+  await activate(manager);
+  const user = await login('two');
+  await activate(user);
+  const other = await post(user);
+  const key = randomUUID();
+  const { id } = await post(reporter, report, key);
+  await post(reporter, report, key);
+  const update = { id, revision: 1, status: 'new', ...internal };
+  await call('update', manager, update);
+  await call('ask', manager, { id, revision: 2, question: '¿Qué botón?' });
+  await call('answer', reporter, { id, revision: 3, answer: 'El de servicios.' });
+  await call('update', manager, { ...update, revision: 4, status: 'doing' });
+  await call('import', manager, { ref: nonce(), summary: 'Solicitud de ensayo' });
+  const notices = sent.filter((m) => m.kind !== 'verify');
+  assert.ok(notices.some((m) => m.id === other.id));
+  assert.deepEqual(
+    notices.filter((m) => m.id === id).map((x) => [x.kind, x.scope]),
+    [
+      ['report', 'team'],
+      ['receipt', 'client'],
+      ['ask', 'client'],
+      ['answer', 'team'],
+      ['status', 'client'],
+    ],
+  );
+  assert.equal(notices.length, 7);
+  for (const msg of notices) {
+    const content = JSON.stringify(noticeMessage('https://qa-test.example.test', msg).Content);
+    assert.ok(content.includes('#ticket=' + msg.id));
+    for (const secret of [internal.note, report.expected, '¿Qué botón?', 'El de servicios.', msg.email])
+      assert.ok(!content.includes(secret));
+  }
+  const state = await call('state', manager);
+  assert.ok(!JSON.stringify([events, state]).includes('@example.test'));
+  await edit(manager, 'disable');
+  await edit(reporter, 'disable');
+  await post(reporter);
+  assert.equal(sent.length, 10);
+});
+
+test('proof is grant-specific, one-time, bounded and cannot be used by a different member or operator', async () => {
+  const { edit, manager, call, reporter, login, sent, first, store } = await followup();
+  const address = { email: 'test@example.test' };
+  await edit(await login('ops'), 'request', address, 403);
+  await edit(reporter, 'request', { email: 'not-an-address' }, 400);
+  await edit(reporter, 'request', address);
+  const code = sent.at(-1).code;
+  await edit(manager, 'confirm', { code }, 409);
+  await edit(await login('two'), 'confirm', { code }, 409);
+  const invalid = code === '00000000' ? '00000001' : '00000000';
+  for (let n = 0; n < 5; n++) await edit(reporter, 'confirm', { code: invalid }, n === 4 ? 409 : 400);
+  await edit(reporter, 'confirm', { code }, 409);
+  await edit(reporter, 'request', address);
+  const valid = { code: sent.at(-1).code };
+  await edit(reporter, 'confirm', valid);
+  await edit(reporter, 'confirm', valid, 409);
+  await edit(reporter, 'request', address, 429);
+  const [key] = keys(first.pk, hash(first.pk + '#one'));
+  const active = await store.get(key);
+  assert.equal(active.ttl, first.ttl);
+  first.grantVersion = randomUUID();
+  assert.equal((await call('state', await login('one'))).alerts.active, false);
+});
+
+test('failed mail does not discard a report or send twice on retry, and expired proofs fail closed', async () => {
+  const f = await followup();
+  const { activate, manager, reporter, call, edit, post, store, first, sent } = f;
+  await activate(manager);
+  await edit(reporter, 'request', { email: 'client@example.test' });
+  const [, key] = keys(first.pk, hash(first.pk + '#one'));
+  const proof = await store.get(key);
+  await store.put({ ...proof, ttl: seconds() - 1 });
+  await edit(reporter, 'confirm', { code: sent.at(-1).code }, 409);
+  f.fail = true;
+  const nonceId = randomUUID();
+  const { id } = await post(reporter, report, nonceId);
+  assert.ok((await call('state', manager)).alerts.unconfirmed);
+  f.fail = false;
+  await post(reporter, report, nonceId);
+  assert.equal(sent.length, 2);
+  assert.notEqual((await post(reporter)).id, id);
+  assert.equal(sent.length, 3);
+  assert.ok(!(await call('state', manager)).alerts.unconfirmed);
 });

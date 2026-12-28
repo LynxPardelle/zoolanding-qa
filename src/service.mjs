@@ -1,3 +1,5 @@
+import { preferences, deliver } from './alerts.mjs';
+import { sanitizeShot } from './screenshot.mjs';
 import { Board } from './board.mjs';
 import { invite, redeem, latestKey, unavailable } from './invitation.mjs';
 import { adminName, permanentAdmin, validPassword } from './administrator.mjs';
@@ -37,7 +39,7 @@ function authorized(member, stage) {
   );
 }
 
-export function createService({ store, auth, origin, stage, send, discovery = discover }) {
+export function createService({ store, auth, origin, stage, send, notify, discovery = discover }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
     let landingHeaders;
     try {
@@ -73,9 +75,13 @@ export function createService({ store, auth, origin, stage, send, discovery = di
       }
       const params = new URLSearchParams(query);
       if (read) ensure(params.size === 1 && params.has('project'));
+      const followup = registry?.followup === true;
+      const largeReport = followup && path === '/api/report';
       const body = read
         ? { project: params.get('project') }
-        : parseBody(raw, path === '/api/configure' ? 120000 : 12288);
+        : parseBody(raw, path === '/api/configure' ? 120000 : largeReport ? 340000 : 12288);
+      if (largeReport && !Object.hasOwn(body, 'screenshot'))
+        ensure(Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
       const matching = cookies
         .flatMap((row) => row.split(/;\s*/))
         .filter((v) => v.startsWith(sessionName + '='));
@@ -392,8 +398,41 @@ export function createService({ store, auth, origin, stage, send, discovery = di
       };
       const board = new Board(pages, current.tickets, current.lastTicket);
       const mine = (t) => current.owners[t.id] === who;
+      const alerts = followup && registry.invitations === true && !!notify && (manager || !operator);
+      const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
+      if (path === '/api/alerts') {
+        ensure(alerts, denied, 403);
+        await store.limit('ALERT#' + who, 20);
+        return json(await preferences(ctx, input));
+      }
+      if (path === '/api/screenshot') {
+        exact(input, ['id']);
+        ensure(
+          followup &&
+            typeof input.id === 'string' &&
+            /^QA-\d{3}$/.test(input.id) &&
+            (operator || mine(input)) &&
+            current.shots?.includes(input.id),
+          denied,
+          404,
+        );
+        await store.limit('SHOT#' + who, 30);
+        const file = await store.get({ pk, sk: 'SHOT#' + input.id });
+        ensure(
+          file &&
+            file.ttl > now() &&
+            file.ttl === current.ttl &&
+            file.owner === current.owners[input.id] &&
+            file.bytes instanceof Uint8Array,
+          denied,
+          404,
+        );
+        return json({ screenshot: Buffer.from(file.bytes).toString('base64') });
+      }
       if (read) {
         const tickets = board.list(operator).filter((t) => operator || mine(t));
+        if (followup && current.shots)
+          for (const t of tickets) if (current.shots.includes(t.id)) t.hasScreenshot = true;
         let admin;
         if (manager) {
           const roster = await store.get(rosterKey);
@@ -416,6 +455,8 @@ export function createService({ store, auth, origin, stage, send, discovery = di
         return json({
           project,
           ...(admin && { admin }),
+          ...(followup && { screenshots: true }),
+          ...(alerts && (!window || window.endsAt > now()) && { alerts: await preferences(ctx) }),
           title: cat.title,
           pages: pages.filter((p) => operator || p.id !== 'intake'),
           tickets,
@@ -427,7 +468,8 @@ export function createService({ store, auth, origin, stage, send, discovery = di
         });
       }
       await store.limit('WRITE#' + who, 45);
-      let result;
+      let result, bytes;
+      const priorStatus = current.tickets.find((t) => t.id === input.id)?.status;
       const importing = path === '/api/import';
       if (importing || path === '/api/report') {
         ensure(importing === operator, denied, 403);
@@ -449,15 +491,27 @@ export function createService({ store, auth, origin, stage, send, discovery = di
           ensure(typeof headers['idempotency-key'] === 'string' && uuid.test(headers['idempotency-key']));
           ensure(input.page !== 'intake', denied, 403);
           key = hash(who + ':' + headers['idempotency-key'].toLowerCase());
-          report = input;
+          const { screenshot, ...fields } = input;
+          if (screenshot !== undefined) {
+            ensure(followup, denied, 403);
+            bytes = sanitizeShot(screenshot);
+          }
+          report = fields;
         }
-        const digest = hash(JSON.stringify(Object.entries(report).sort(([a], [b]) => a.localeCompare(b))));
+        const digest = hash(
+          JSON.stringify(
+            Object.entries(bytes ? { ...report, screenshot: hash(bytes) } : report).sort(([a], [b]) =>
+              a.localeCompare(b),
+            ),
+          ),
+        );
         const seen = current.receipts[key];
         if (seen) {
           ensure(seen.digest === digest, conflict, 409);
           return json({ id: seen.id, status: 'new' });
         }
         result = board.report(report, crypto.randomUUID());
+        if (bytes) (current.shots ??= []).push(result.id);
         current.owners[result.id] = importing ? 'integration' : who;
         current.receipts[key] = { id: result.id, digest };
       } else {
@@ -497,7 +551,18 @@ export function createService({ store, auth, origin, stage, send, discovery = di
           ...(stage === 'testing' && { ttl: current.ttl }),
         },
         registry?.version,
+        bytes ? { pk, sk: 'SHOT#' + result.id, bytes, owner: who, ttl: current.ttl } : undefined,
       );
+      // An SES outage cannot roll back a ticket or turn a committed write into a retry.
+      if (followup && registry.invitations === true && notify && !importing) {
+        await deliver(ctx, {
+          action: path.slice(5),
+          id: result.id,
+          status: result.status,
+          owner: current.owners[result.id],
+          priorStatus,
+        }).catch(() => {});
+      }
       return json({ id: result.id, status: result.status });
     } catch (error) {
       const known = error instanceof Refusal;
