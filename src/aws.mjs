@@ -12,7 +12,8 @@ import {
   DeleteCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { Refusal } from './validation.mjs';
+import { Refusal, ensure } from './validation.mjs';
+import { REGISTRY, rootPk } from './landings.mjs';
 const seconds = () => Math.floor(Date.now() / 1000);
 export function aws(config) {
   const TableName = config.QA_TABLE;
@@ -79,15 +80,22 @@ export function aws(config) {
       async drop(Key) {
         await ddb.send(new DeleteCommand({ TableName, Key }));
       },
-      async save(record, session, member, event) {
-        await ddb.send(new TransactWriteCommand(boardTransaction(TableName, record, session, member, event)));
+      async manage(options) {
+        await ddb.send(new TransactWriteCommand(adminTransaction(TableName, options)));
+      },
+      async save(record, session, member, event, registryVersion) {
+        await ddb.send(
+          new TransactWriteCommand(
+            boardTransaction(TableName, record, session, member, event, registryVersion),
+          ),
+        );
       },
     },
   };
 }
 
 // Verify the exact grant and window again in the same transaction as the board and audit event.
-export function boardTransaction(TableName, record, session, member, event) {
+export function boardTransaction(TableName, record, session, member, event, registryVersion) {
   const now = seconds();
   const { version, ttl, pk } = record;
   const { grantVersion } = session;
@@ -118,8 +126,13 @@ export function boardTransaction(TableName, record, session, member, event) {
       ConditionCheck: {
         ...check,
         Key: member,
-        ConditionExpression: check.ConditionExpression + ' AND #a = :active',
-        ExpressionAttributeNames: { ...check.ExpressionAttributeNames, '#a': 'active' },
+        ConditionExpression:
+          check.ConditionExpression + ' AND #a = :active' + (session.manager ? ' AND #m = :active' : ''),
+        ExpressionAttributeNames: {
+          ...check.ExpressionAttributeNames,
+          '#a': 'active',
+          ...(session.manager && { '#m': 'manageLandings' }),
+        },
         ExpressionAttributeValues: { ...check.ExpressionAttributeValues, ':active': true },
       },
     },
@@ -152,6 +165,117 @@ export function boardTransaction(TableName, record, session, member, event) {
             },
           },
     );
+  }
+  if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
+  return { TransactItems: items };
+}
+function registryGuard(TableName, version) {
+  return {
+    ConditionCheck: {
+      TableName,
+      Key: REGISTRY,
+      ConditionExpression: '#v = :v',
+      ExpressionAttributeNames: { '#v': 'version' },
+      ExpressionAttributeValues: { ':v': version },
+    },
+  };
+}
+
+export function adminTransaction(
+  TableName,
+  { session, grant, registry, nextRegistry, roster, prior, member, window, event },
+) {
+  ensure(
+    session.manager === true &&
+      session.role === 'operator' &&
+      session.grantVersion &&
+      grant.pk === rootPk &&
+      grant.sk === 'MEMBER#' + session.sub,
+  );
+  const now = seconds();
+  const guard = {
+    TableName,
+    ExpressionAttributeNames: { '#v': 'grantVersion', '#t': 'ttl', '#r': 'role' },
+    ExpressionAttributeValues: { ':v': session.grantVersion, ':now': now, ':yes': true, ':role': 'operator' },
+    ConditionExpression: '#v = :v AND #t > :now AND #r = :role',
+  };
+  const items = [
+    {
+      ConditionCheck: {
+        ...guard,
+        Key: { pk: session.pk, sk: session.sk },
+        ConditionExpression: guard.ConditionExpression + ' AND #m = :yes',
+        ExpressionAttributeNames: { ...guard.ExpressionAttributeNames, '#m': 'manager' },
+      },
+    },
+    {
+      ConditionCheck: {
+        ...guard,
+        Key: grant,
+        ConditionExpression: guard.ConditionExpression + ' AND #m = :yes AND #a = :yes',
+        ExpressionAttributeNames: {
+          ...guard.ExpressionAttributeNames,
+          '#m': 'manageLandings',
+          '#a': 'active',
+        },
+      },
+    },
+    {
+      Put: {
+        TableName,
+        Item: { ...event, pk: REGISTRY.pk, sk: 'AUDIT#' + crypto.randomUUID() },
+        ConditionExpression: 'attribute_not_exists(pk)',
+      },
+    },
+  ];
+  if (nextRegistry) {
+    ensure(nextRegistry.version === registry.version + 1);
+    const { Key, ...checks } = registryGuard(TableName, registry.version).ConditionCheck;
+    items.push({ Put: { ...checks, Item: nextRegistry } });
+  } else {
+    ensure(member.role === 'reporter' && member.webOnly === true && roster.pk === member.pk);
+    items.push(registryGuard(TableName, registry.version));
+    const fresh = { ConditionExpression: 'attribute_not_exists(pk)' };
+    items.push({
+      Put: {
+        TableName,
+        Item: roster,
+        ...(roster.version === 1
+          ? fresh
+          : {
+              ConditionExpression: '#v = :v',
+              ExpressionAttributeNames: { '#v': 'version' },
+              ExpressionAttributeValues: { ':v': roster.version - 1 },
+            }),
+      },
+    });
+    items.push({
+      Put: {
+        TableName,
+        Item: member,
+        ...(prior
+          ? {
+              ConditionExpression: 'attribute_not_exists(pk) OR (#r = :role AND #g = :g)',
+              ExpressionAttributeNames: { '#r': 'role', '#g': 'grantVersion' },
+              ExpressionAttributeValues: { ':role': 'reporter', ':g': prior.grantVersion },
+            }
+          : fresh),
+      },
+    });
+    if (member.active)
+      items.push({
+        ConditionCheck: {
+          TableName,
+          Key: { pk: roster.pk, sk: 'PILOT_WINDOW' },
+          ...(window
+            ? {
+                ConditionExpression: '#e = :end AND #e > :now',
+                ExpressionAttributeNames: { '#e': 'endsAt' },
+                ExpressionAttributeValues: { ':end': window.endsAt, ':now': now },
+              }
+            : fresh),
+        },
+      });
   }
   return { TransactItems: items };
 }

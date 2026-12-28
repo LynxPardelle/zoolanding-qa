@@ -34,7 +34,16 @@ try {
       : !/^https:\/\/[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/.test(origin)
   )
     throw Error('origin');
-  for (const path of ['/health', '/report', '/board', '/app.js', '/qa.css', '/api/state?project=zooberiah']) {
+  for (const path of [
+    '/health',
+    '/report',
+    '/board',
+    '/app.js',
+    '/admin.js',
+    '/admin.css',
+    '/qa.css',
+    '/api/state?project=zooberiah',
+  ]) {
     const r = await fetch(origin + path, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     console.log(path, r.status);
     if (path === '/health' && (await r.json()).stage !== stage) throw Error('stage');

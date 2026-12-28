@@ -11,6 +11,8 @@ const allowed = new Set([
   '/board',
   '/qa.css',
   '/app.js',
+  '/admin.js',
+  '/admin.css',
   '/favicon.ico',
   '/health',
   '/api/state',

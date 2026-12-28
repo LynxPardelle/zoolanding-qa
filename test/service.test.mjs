@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createService } from '../src/service.mjs';
-import { boardTransaction } from '../src/aws.mjs';
+import { adminTransaction, boardTransaction } from '../src/aws.mjs';
 import { resolveProject } from '../src/catalog.mjs';
+import { REGISTRY, rootPk } from '../src/landings.mjs';
+import { credentials } from '../scripts/testing-access.mjs';
 import { Refusal, nonce } from '../src/validation.mjs';
 
 const origin = 'https://qa.example.invalid';
@@ -47,7 +49,33 @@ function fixture(stage = 'development') {
       if (count >= max) throw new Refusal(429, 'Límite de prueba.');
       counters.set(bucket, count + 1);
     },
-    async save(record, session, grant, event) {
+    async manage(options) {
+      const { session, grant, registry, roster, member, prior, window, event } = options;
+      const { TransactItems } = adminTransaction('fixture', options);
+      const active = rows.get(key(session));
+      const membership = rows.get(key(grant));
+      const current = member && rows.get(key(member));
+      const round = roster && rows.get(key({ pk: roster.pk, sk: 'PILOT_WINDOW' }));
+      if (
+        !active?.manager ||
+        !membership?.manageLandings ||
+        !membership.active ||
+        [active, membership].some(
+          (r) => r.role !== 'operator' || r.ttl <= seconds() || r.grantVersion !== session.grantVersion,
+        ) ||
+        rows.get(key(REGISTRY))?.version !== registry.version ||
+        (roster && (rows.get(key(roster))?.version ?? 0) !== roster.version - 1) ||
+        (current && (current.role !== 'reporter' || current.grantVersion !== prior?.grantVersion)) ||
+        (member?.active && (round?.endsAt !== window?.endsAt || round?.endsAt <= seconds()))
+      ) {
+        throw Object.assign(new Error(), { name: 'TransactionCanceledException' });
+      }
+      for (const { Put } of TransactItems) {
+        if (Put) rows.set(key(Put.Item), structuredClone(Put.Item));
+      }
+      events.push(structuredClone(event));
+    },
+    async save(record, session, grant, event, registryVersion) {
       const membership = rows.get(key(grant));
       const active = rows.get(key(session));
       const version = rows.get(key(record))?.version ?? 0;
@@ -61,6 +89,7 @@ function fixture(stage = 'development') {
         active.grantVersion !== session.grantVersion ||
         membership.ttl <= seconds() ||
         active.ttl <= seconds() ||
+        (registryVersion !== undefined && rows.get(key(REGISTRY))?.version !== registryVersion) ||
         (stage === 'testing' &&
           (!(record.ttl > seconds()) ||
             record.ttl !== event.ttl ||
@@ -127,7 +156,7 @@ function fixture(stage = 'development') {
   const post = (user, data = report, id = randomUUID(), code = 200) =>
     call('report', user, data, { headers: { 'idempotency-key': id }, code });
   const list = async (user) => (await call('state', user)).tickets;
-  return { call, login, post, list, first, store, events, grant };
+  return { api, call, login, post, list, first, store, events, grant };
 }
 
 test('fail closed on inaccessible projects, inactive grants, missing sessions and ambiguous requests', async () => {
@@ -527,4 +556,251 @@ test('the service saves a monotonic counter independently of the retained ticket
   await store.put({ ...existing, tickets: [], owners: {}, receipts: {} });
   assert.equal((await post(user)).id, 'QA-002');
   assert.equal((await store.get(key)).lastTicket, 2);
+});
+
+const landingOrigin = 'https://review.example.test';
+const landing = {
+  id: project,
+  title: 'Ejemplo',
+  domain: 'example.test',
+  enabled: true,
+  pages: [
+    {
+      id: 'home',
+      title: 'Inicio',
+      path: '/',
+      controls: [{ id: 'heroTitle', type: 'text', label: 'Título principal' }],
+    },
+    { id: 'contact', title: 'Contacto', path: '/contacto', controls: [] },
+  ],
+  version: 1,
+};
+const create = { action: 'create', alias: 'Cliente-01', days: 7, version: 0 };
+const config = (site) => ({ config: JSON.stringify(site) });
+
+async function administration() {
+  const f = fixture('testing');
+  await f.store.put({ ...REGISTRY, landingOrigin, projects: [landing], version: 1 });
+  const managerGrant = f.grant('admin', 'operator');
+  managerGrant.manageLandings = true;
+  const manager = await f.login('admin');
+  const client = (access, id = project, code = 200) =>
+    f.call('login', null, { project: id, ...credentials(access.code) }, { code });
+  return { ...f, manager, managerGrant, client };
+}
+
+test('only an explicitly authorized testing operator can administer projects and clients', async () => {
+  const { call, manager, managerGrant, login, events, first } = await administration();
+  const initial = await call('state', manager);
+  assert.deepEqual(initial.admin, { projects: [landing], clients: [], clientVersion: 0, landingOrigin });
+  first.manageLandings = true;
+  for (const user of [await login('ops'), await login('one')]) {
+    assert.ok(!Object.hasOwn(await call('state', user), 'admin'));
+    await call('clients', user, create, { code: 403 });
+    await call('configure', user, config(landing), { code: 403 });
+  }
+  await call('clients', manager, create, { code: 403, headers: { 'x-qa-csrf': nonce() } });
+  await call('configure', manager, config(landing), { code: 403, headers: { origin: landingOrigin } });
+  await call('clients', manager, create, { code: 403, headers: { 'sec-fetch-site': 'cross-site' } });
+  for (const args of [{ days: 15 }, { alias: 'no@valid.test' }, { role: 'operator' }, { days: '7' }]) {
+    await call('clients', manager, { ...create, ...args }, { code: 400 });
+  }
+  for (const site of [
+    { ...landing, extra: 'ignored' },
+    { ...landing, pages: [{ ...landing.pages[0], path: '/login' }] },
+    { ...landing, pages: [landing.pages[0]] },
+  ])
+    await call('configure', manager, config(site), { code: 400 });
+  await call('configure', manager, config({ ...landing, domain: 'other.test' }), { code: 403 });
+  managerGrant.manageLandings = false;
+  await call('state', manager, {}, { code: 403 });
+  await call('clients', manager, create, { code: 403 });
+  assert.equal(events.length, 0);
+  const dev = fixture();
+  dev.grant('admin', 'operator').manageLandings = true;
+  await dev.call('clients', await dev.login('admin'), create, { code: 403 });
+});
+
+test('client rotation invalidates prior sessions and preserves ticket ownership and private aliases', async () => {
+  const { call, post, list, login, manager, client, events, store } = await administration();
+  const first = await call('clients', manager, create);
+  const { id } = first;
+  const a = await client(first);
+  assert.equal(a.role, 'reporter');
+  await login(id, project, undefined, 403);
+  await call('clients', a, { action: 'revoke', id, version: 1 }, { code: 403 });
+  await call('clients', manager, create, { code: 409 });
+  await call('clients', manager, { ...create, alias: 'cliente-01', version: 1 }, { code: 409 });
+  const second = await call('clients', manager, { ...create, alias: 'cliente-02', version: 1 });
+  const b = await client(second);
+  const one = await post(a);
+  const two = await post(b);
+  await call('ask', manager, { id: one.id, revision: 1, question: '¿Qué texto prefieres?' });
+  const state = await call('state', manager);
+  assert.deepEqual(state.admin.clients, [
+    { id, alias: 'cliente-01', expires: first.expires, active: true },
+    { id: second.id, alias: 'cliente-02', expires: second.expires, active: true },
+  ]);
+  assert.equal(state.admin.clientVersion, 2);
+  for (const [ticket, alias] of [
+    [one, 'cliente-01'],
+    [two, 'cliente-02'],
+  ]) {
+    assert.equal(state.tickets.find((t) => t.id === ticket.id).clientAlias, alias);
+  }
+  for (const user of [a, b, await login('ops')]) {
+    const publicState = await call('state', user);
+    assert.ok(!Object.hasOwn(publicState, 'admin'));
+    assert.ok(!JSON.stringify(publicState).includes('cliente-'));
+  }
+  const roster = await store.get({ pk: rootPk, sk: 'ROSTER' });
+  assert.ok(!JSON.stringify([state, roster, events]).includes(first.code));
+  assert.doesNotMatch(JSON.stringify([state, events]), /"digest"|"grantVersion"|"sub"/);
+  const renew = { action: 'renew', id, days: 2, version: 2 };
+  const replacement = await call('clients', manager, renew);
+  assert.equal(replacement.id, id);
+  await client(first, project, 401);
+  await call('state', a, {}, { code: 403 });
+  const renewed = await client(replacement);
+  assert.deepEqual(
+    (await list(renewed)).map((t) => t.id),
+    [one.id],
+  );
+  await call('answer', renewed, { id: one.id, revision: 2, answer: 'Título corto.' });
+  const revoked = await call('clients', manager, { action: 'revoke', id, version: 3 });
+  assert.ok(!Object.hasOwn(revoked, 'code'));
+  assert.equal((await call('state', manager)).admin.clients[0].active, false);
+  await client(replacement, project, 401);
+  await post(renewed, report, undefined, 403);
+  const reactivated = await client(await call('clients', manager, { ...renew, version: 4 }));
+  await call('state', renewed, {}, { code: 403 });
+  const history = await list(reactivated);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].clarifications[0].answer, 'Título corto.');
+  assert.deepEqual(
+    (await list(b)).map((t) => t.id),
+    [two.id],
+  );
+  assert.deepEqual(
+    events.filter((e) => e.client === id).map((e) => e.action),
+    ['create', 'renew', 'revoke', 'renew'],
+  );
+});
+
+test('new landing has its own accounts and board, and a pause blocks new and existing client access', async () => {
+  const { call, manager, login, client, post, list } = await administration();
+  const first = await call('clients', manager, create);
+  const other = { ...landing, domain: 'other.test', id: '', version: 0 };
+  const { project: id } = await call('configure', manager, config(other));
+  assert.match(id, /^site-/);
+  await call('configure', manager, config(other), { code: 409 });
+  const admin = { ...manager, project: id };
+  const state = await call('state', admin);
+  assert.deepEqual(state.admin.clients, []);
+  assert.equal(state.admin.projects.length, 2);
+  const access = await call('clients', admin, create);
+  const user = await client(access, id);
+  await client(first, id, 401);
+  await client(access, project, 401);
+  await call('state', { ...user, project }, {}, { code: 401 });
+  await call('state', { ...(await login('ops')), project: id }, {}, { code: 401 });
+  await call('clients', admin, { action: 'revoke', id: first.id, version: 1 }, { code: 404 });
+  await post(user);
+  assert.equal((await list(admin)).length, 1);
+  assert.deepEqual(await list(manager), []);
+  const paused = { ...other, id, version: 1, enabled: false };
+  await call('configure', manager, config(paused), { code: 403 });
+  await call('configure', admin, config(paused));
+  await call('configure', admin, config(paused), { code: 409 });
+  await client(access, id, 403);
+  await call('state', user, {}, { code: 403 });
+  await post(user, report, undefined, 403);
+  await call('clients', admin, { ...create, alias: 'other', version: 1 }, { code: 409 });
+  await call('clients', admin, { action: 'renew', id: access.id, days: 2, version: 1 }, { code: 409 });
+  await call('clients', admin, { action: 'revoke', id: access.id, version: 1 });
+  await post(await client(first));
+  assert.equal((await list(admin)).length, 1);
+  await call('configure', admin, config({ ...paused, enabled: true, version: 2 }));
+  await client(access, id, 401);
+  const next = await call('clients', admin, { action: 'renew', id: access.id, days: 2, version: 2 });
+  assert.equal((await list(await client(next, id))).length, 1);
+  await call('state', user, {}, { code: 403 });
+});
+
+test('public context is limited to a credential-free CORS request from the registered preview origin', async () => {
+  const { api, manager, call, store } = await administration();
+  const headers = { origin: landingOrigin, 'sec-fetch-site': 'cross-site' };
+  const query = 'domain=example.test&path=%2F';
+  const context = (options = {}) => api({ method: 'GET', path: '/api/landing', headers, query, ...options });
+  await call('clients', manager, create);
+  const response = await context();
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.headers, { 'access-control-allow-origin': landingOrigin, vary: 'Origin' });
+  assert.deepEqual(JSON.parse(response.body), {
+    project,
+    domain: landing.domain,
+    page: landing.pages[0],
+    pages: landing.pages.map(({ id, title, path }) => ({ id, title, path })),
+  });
+  for (const options of [
+    { headers: {} },
+    { headers: { origin: landingOrigin + '.other.test' } },
+    { headers: { ...headers, authorization: nonce() } },
+    { cookies: [manager.cookie] },
+  ]) {
+    const refused = await context(options);
+    assert.equal(refused.statusCode, 403);
+    assert.ok(!refused.headers?.['access-control-allow-origin']);
+  }
+  for (const bad of [query + '&debug=1', 'domain=other.test&path=/', 'domain=example.test&path=/account']) {
+    assert.equal((await context({ query: bad })).statusCode, 404);
+  }
+  const privateState = await api({
+    method: 'GET',
+    path: '/api/state',
+    headers,
+    query: 'project=' + project,
+    cookies: [manager.cookie],
+  });
+  assert.equal(privateState.statusCode, 403);
+  assert.ok(!privateState.headers?.['access-control-allow-origin']);
+  await store.put({ pk: rootPk, sk: 'PILOT_WINDOW', endsAt: seconds() });
+  assert.equal((await context()).statusCode, 404);
+  await store.drop({ pk: rootPk, sk: 'PILOT_WINDOW' });
+  await call('configure', manager, config({ ...landing, enabled: false }));
+  assert.equal((await context()).statusCode, 404);
+});
+
+test('manager edits fail atomically on a concurrent change and issue no code or partial grants', async () => {
+  const { manager, managerGrant, call, events, store } = await administration();
+  const manage = store.manage;
+  let target;
+  store.manage = async (options) => {
+    target = { pk: options.member.pk, sk: options.member.sk };
+    managerGrant.manageLandings = false;
+    return manage(options);
+  };
+  await call('clients', manager, create, { code: 409 });
+  assert.equal(await store.get(target), undefined);
+  assert.equal(await store.get({ pk: rootPk, sk: 'ROSTER' }), undefined);
+  assert.equal(events.length, 0);
+});
+
+test('access cannot outlive the testing window, and administrators can revoke but cannot reopen an expired round', async (t) => {
+  let clock = 2_000_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+  const { manager, call, post, login, store } = await administration();
+  await post(await login('one'));
+  const end = seconds() + 60;
+  const board = await store.get({ pk: rootPk, sk: 'BOARD' });
+  await store.put({ ...board, ttl: end });
+  await store.put({ pk: rootPk, sk: 'PILOT_WINDOW', endsAt: end });
+  const access = await call('clients', manager, create);
+  assert.equal(access.expires, end);
+  clock = end * 1000;
+  const state = await call('state', manager);
+  assert.equal(state.admin.endsAt, end);
+  assert.deepEqual(state.tickets, []);
+  await call('clients', manager, { action: 'renew', id: access.id, days: 2, version: 1 }, { code: 410 });
+  await call('clients', manager, { action: 'revoke', id: access.id, version: 1 });
 });

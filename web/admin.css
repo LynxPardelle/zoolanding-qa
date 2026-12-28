@@ -1,0 +1,244 @@
+#admin {
+  --ad-ink: #123c38;
+  --ad-tint: #eff7f3;
+  color: var(--ad-ink);
+  background: white;
+  border-radius: 16px;
+  border: 1px solid var(--edge);
+  margin: 0 0 26px;
+  box-shadow: 0 3px 10px #103a3106;
+  overflow-wrap: anywhere;
+}
+#admin:empty,
+#admin .ad-feedback:empty,
+#admin .ad-rows:empty {
+  display: none;
+}
+#admin * {
+  min-width: 0;
+}
+#admin :is(.ad-bar, .ad-tools, .ad-current, .ad-actions, .ad-link, .ad-row, .ad-client) {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#admin :is(.ad-bar, .ad-row, .ad-link, .ad-client) {
+  justify-content: space-between;
+}
+#admin :is(.ad-bar, .ad-panel) {
+  padding: clamp(14px, 1.7vw, 24px);
+}
+#admin .ad-bar {
+  gap: 14px;
+}
+#admin .ad-current {
+  flex: 1 1 370px;
+}
+#admin .ad-current select {
+  flex: 1;
+  max-width: 400px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+}
+#admin .ad-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #e1f5ed;
+  color: #17644c;
+  border-radius: 24px;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 4px 10px;
+}
+#admin .ad-tag::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+#admin .ad-off {
+  background: #fff2d6;
+  color: #775019;
+}
+#admin :is(button, select, input, label) {
+  font-size: 15px;
+}
+#admin button {
+  padding: 10px 15px;
+  width: auto;
+  margin: 0;
+}
+#admin button:disabled {
+  cursor: not-allowed;
+}
+#admin .ad-tools button[aria-expanded='true'] {
+  background: var(--green);
+  color: white;
+}
+#admin .ad-danger {
+  background: #fdf0ea;
+  color: #993319;
+}
+#admin .ad-danger:hover {
+  background: #fbe0d4;
+}
+#admin :is(.ad-panel, .ad-client, .ad-columns) {
+  border-top: 1px solid var(--edge);
+}
+#admin :is(.ad-stack, .ad-editor, .ad-pages, .ad-once, .ad-rows) {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+#admin :is(h2, h3, p, form) {
+  margin: 0;
+}
+#admin h2 {
+  font-size: 23px;
+}
+#admin .ad-stack {
+  gap: 4px;
+}
+#admin .ad-help {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--quiet);
+}
+#admin .ad-feedback {
+  font-size: 15px;
+  color: #10584e;
+  font-weight: 600;
+  padding: 12px 20px;
+  background: var(--ad-tint);
+}
+#admin .ad-columns {
+  margin-top: 18px;
+  padding-top: 22px;
+  display: grid;
+  grid-template-columns: minmax(175px, 22%) minmax(0, 1fr);
+  gap: clamp(18px, 2.3vw, 38px);
+}
+#admin .ad-pages {
+  max-height: 590px;
+  overflow: auto;
+  gap: 6px;
+  padding: 5px;
+}
+#admin .ad-page {
+  text-align: left;
+  display: grid;
+  gap: 2px;
+  color: var(--ad-ink);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+#admin .ad-page span {
+  font-weight: 400;
+  font-size: 14px;
+  color: var(--quiet);
+}
+#admin .ad-page:hover {
+  background: #f3f8f5;
+}
+#admin .ad-page[aria-pressed='true'] {
+  background: #e5f3ec;
+  box-shadow: inset 3px 0 var(--green);
+}
+#admin .ad-link,
+#admin .ad-once {
+  background: var(--ad-tint);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+#admin .ad-link .ad-stack {
+  flex: 1 1 220px;
+}
+#admin .ad-link a {
+  color: #09594f;
+  text-underline-offset: 3px;
+  font-size: 15px;
+}
+#admin .ad-link button {
+  background: white;
+  border: 1px solid #a7c4b8;
+}
+#admin .ad-link button:hover {
+  background: #fafefb;
+}
+#admin :is(.ad-fields, .ad-control, .ad-create) {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  align-items: end;
+}
+#admin .ad-control {
+  grid-template-columns: 1fr 1fr 1.3fr auto;
+  padding: 14px;
+  background: #f5f8f6;
+  border-radius: 10px;
+}
+#admin input:read-only {
+  background: #f1f5f3;
+  border-color: var(--edge);
+  color: var(--quiet);
+}
+#admin .ad-create {
+  grid-template-columns: minmax(200px, 420px) 165px auto;
+  justify-content: start;
+  margin-top: 16px;
+}
+#admin .ad-client {
+  margin-top: 18px;
+  padding-top: 16px;
+}
+#admin .ad-once code {
+  font-size: 16px;
+  background: white;
+  border: 1px solid var(--edge);
+  padding: 12px;
+  border-radius: 8px;
+  user-select: all;
+}
+@media (max-width: 960px) {
+  #admin .ad-control {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 740px) {
+  #admin .ad-columns,
+  #admin .ad-create {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #admin .ad-pages {
+    max-height: 240px;
+  }
+  #admin .ad-current small,
+  #admin .ad-tools {
+    width: 100%;
+  }
+  #admin .ad-tools button {
+    flex: auto;
+    padding: 10px;
+  }
+  #admin .ad-current select {
+    max-width: none;
+  }
+  #admin :is(input, select) {
+    font-size: 16px;
+  }
+}
+@media (max-width: 520px) {
+  #admin .ad-control {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #admin :is(.ad-client .ad-actions, .ad-link button, .ad-row > .ad-actions) {
+    width: 100%;
+  }
+  #admin .ad-actions button {
+    flex: auto;
+  }
+}

@@ -21,8 +21,8 @@ export function exact(value, fields) {
 export const nonce = () => randomBytes(32).toString('hex');
 export const hash = (value) => createHash('sha256').update(value).digest('hex');
 export const denied = 'Acceso no disponible. Revisa tu sesión y el proyecto.';
-export function parseBody(raw) {
-  ensure(typeof raw === 'string' && Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
+export function parseBody(raw, limit = 12288) {
+  ensure(typeof raw === 'string' && Buffer.byteLength(raw) <= limit, 'El reporte es demasiado largo.', 413);
   try {
     const obj = JSON.parse(raw);
     const names = new Set();
