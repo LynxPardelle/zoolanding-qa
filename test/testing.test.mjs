@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { credentials, stackInfo, origin } from '../scripts/testing-access.mjs';
+import { credentials, stackInfo } from '../scripts/testing-access.mjs';
 import { resolveProject } from '../src/catalog.mjs';
 import { Board } from '../src/board.mjs';
 
@@ -25,11 +25,14 @@ test('testing accounts are restricted to the selected portal and complete testin
       '0'.repeat(12),
       'stack/zoolanding-qa-testing/aaa',
     ].join(':'),
-    Parameters: [{ ParameterKey: 'Stage', ParameterValue: 'testing' }],
+    Parameters: [
+      { ParameterKey: 'Stage', ParameterValue: 'testing' },
+      { ParameterKey: 'TestingPortalHost', ParameterValue: 'portal.example.invalid' },
+    ],
     Outputs: Object.entries({
       TableName: 'zoolanding-qa-testing-Records-Fixture',
       UserPoolId: 'us-east-1_Fixture',
-      ApiOrigin: origin,
+      ApiOrigin: 'https://portal.example.invalid',
     }).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })),
   };
   assert.ok(stackInfo(stack).TableName.endsWith('Fixture'));

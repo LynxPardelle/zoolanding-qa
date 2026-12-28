@@ -3,7 +3,8 @@ import { chromium } from 'playwright-core';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { credentials, origin } from '../scripts/testing-access.mjs';
+const origin = 'https://portal.example.invalid';
+import { credentials } from '../scripts/testing-access.mjs';
 import { resolveProject } from '../src/catalog.mjs';
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const project = resolveProject('zooberiah', 'testing');
@@ -30,7 +31,7 @@ try {
       if (['report', 'board', 'qa.css', 'app.js'].includes(name)) {
         const file = name.includes('.') ? name : 'index.html';
         return route.fulfill({
-          body: await readFile('web/' + file),
+          body: (await readFile('web/' + file, 'utf8')).replace('__QA_STAGE__', 'testing'),
           contentType:
             { 'index.html': 'text/html', 'qa.css': 'text/css', 'app.js': 'text/javascript' }[file] +
             '; charset=utf-8',

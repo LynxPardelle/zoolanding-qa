@@ -30,7 +30,7 @@ try {
   const origin = live.Environment.Variables.QA_ORIGIN;
   if (
     stage === 'testing'
-      ? origin !== 'https://qa-test.zooberiahsystems.com'
+      ? !/^https:\/\/[a-z][a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(origin) || origin !== process.env.QA_TEST_ORIGIN
       : !/^https:\/\/[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/.test(origin)
   )
     throw Error('origin');

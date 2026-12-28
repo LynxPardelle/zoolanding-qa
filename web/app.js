@@ -2,7 +2,7 @@ const q = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const project = params.get('project') || 'zooberiah';
 const local = location.origin === 'http://127.0.0.1:4330';
-const testing = location.origin === 'https://qa-test.zooberiahsystems.com';
+const testing = document.documentElement.dataset.stage === 'testing';
 const labels = {
   change: 'Cambio',
   bug: 'Problema',

@@ -225,7 +225,9 @@ public static class QaClipboard {
     })
     $open.Add_Click({
         try {
-            $info = [Diagnostics.ProcessStartInfo]::new('https://qa-test.zooberiahsystems.com/board?project=zooberiah')
+            $endpoint = aws cloudformation describe-stacks --region us-east-1 --stack-name zoolanding-qa-testing --query "Stacks[0].Outputs[?OutputKey=='ApiOrigin'].OutputValue" --output text --no-cli-pager 2>$null
+            if ($LASTEXITCODE -ne 0 -or $endpoint -cnotmatch '\Ahttps://[a-z][a-z0-9-]+(\.[a-z0-9-]+)+\z') { throw 'portal' }
+            $info = [Diagnostics.ProcessStartInfo]::new("$endpoint/board?project=zooberiah")
             $info.UseShellExecute = $true
             $null = [Diagnostics.Process]::Start($info)
         } catch { $script:status.Text = 'No se pudo abrir el navegador predeterminado.' }

@@ -17,7 +17,7 @@ const Stage = 'testing',
   StackName = 'zoolanding-qa-testing';
 const now = () => Math.floor(Date.now() / 1000);
 const pk = resolveProject('zooberiah', Stage).pk;
-export const origin = 'https://qa-test.zooberiahsystems.com';
+
 function requireValue(value) {
   if (!value) throw Error('Invalid testing account or environment.');
 }
@@ -67,7 +67,9 @@ export function stackInfo(stack) {
   );
   const out = Object.fromEntries(stack.Outputs.map((o) => [o.OutputKey, o.OutputValue]));
   requireValue(
-    out.ApiOrigin === origin &&
+    /^https:\/\/[a-z][a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(out.ApiOrigin) &&
+      out.ApiOrigin ===
+        'https://' + stack.Parameters.find((r) => r.ParameterKey === 'TestingPortalHost')?.ParameterValue &&
       /^us-east-1_[a-zA-Z0-9]+$/.test(out.UserPoolId) &&
       /^zoolanding-qa-testing-Records-[a-zA-Z0-9-]+$/.test(out.TableName),
   );
@@ -98,14 +100,21 @@ export async function accounts() {
     requireValue(user.Enabled && user.UserStatus === 'CONFIRMED' && user.Username === key.Username);
     const Key = member(subject(user));
     const grant = await get(Key);
-    if (cleanup && !grant && item.expires <= now()) return { key, Key };
+    if (cleanup && !grant) return { key, Key };
     requireValue(
       grant?.role === item.role && grant?.grantVersion && grant.active === true && grant.ttl === item.expires,
     );
     return { key, Key, grant };
   }
   async function revoke(item) {
-    const { key, Key, grant } = await resolve(item, true);
+    let account;
+    try {
+      account = await resolve(item, true);
+    } catch (error) {
+      if (error?.name === 'UserNotFoundException') return;
+      throw error;
+    }
+    const { key, Key, grant } = account;
     if (grant)
       await db.send(
         new DeleteCommand({

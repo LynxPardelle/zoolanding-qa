@@ -29,6 +29,7 @@ jobs:
           role-to-assume: ${{ vars.QA_DEPLOY_ROLE }}
       - name: Deploy the selected branch tip only
         env:
+          QA_TEST_ORIGIN: ${{ vars.QA_TEST_ORIGIN }}
           GH_TOKEN: ${{ github.token }}
           STAGE: ${{ github.ref_name == 'main' && 'production' || github.ref_name }}
         run: |
