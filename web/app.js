@@ -2,6 +2,7 @@ const q = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const project = params.get('project') || 'zooberiah';
 const local = location.origin === 'http://127.0.0.1:4330';
+const testing = location.origin === 'https://qa-test.zooberiahsystems.com';
 const labels = {
   change: 'Cambio',
   bug: 'Problema',
@@ -46,8 +47,8 @@ const capture = q('#capture'),
 const channels = new BroadcastChannel('qa-session');
 const width = Number(params.get('width') || window.innerWidth);
 const pages = () => state.pages;
-const pageOf = (t) => pages().find((p) => p.id === t.page);
-const targetOf = (t) => pageOf(t).targets.find((x) => x.id === t.target);
+const pageOf = (t) => pages().find((p) => p.id === t.page) ?? { title: 'Página anterior', targets: [] };
+const targetOf = (t) => pageOf(t).targets.find((x) => x.id === t.target) ?? { label: 'Elemento anterior' };
 const format = (d) =>
   new Intl.DateTimeFormat('es-MX', {
     timeZone: 'America/Chicago',
@@ -73,6 +74,10 @@ function reset() {
   edit.reset();
   capture.reset();
   q('#identity').reset();
+  q('#access').reset();
+  for (const selector of ['#page', '#target', '#scope', '#context', '#expiry', '.project']) {
+    for (const node of document.querySelectorAll(selector)) node.replaceChildren();
+  }
   for (const id of [
     '#controls',
     '#receipt',
@@ -128,7 +133,7 @@ async function run(fn) {
   try {
     await fn();
   } catch (error) {
-    if (state && [401, 403].includes(error.status)) {
+    if ([401, 403, 410].includes(error.status)) {
       reset();
       showLogin();
     }
@@ -140,7 +145,13 @@ async function run(fn) {
 }
 function showLogin() {
   q('#login').hidden = false;
-  q('#identity').hidden = local;
+  q('#identity').hidden = local || testing;
+  q('#access').hidden = !testing;
+  if (testing) {
+    q('#intro').textContent =
+      'Entra para revisar ZooBeriah Systems. El equipo conservará los reportes de esta ronda durante un máximo de 30 días en el tablero.';
+    q('#login h1').textContent = 'Revisión de ZooBeriah Systems';
+  }
   q('#pilot').hidden = !local;
   if (local) q('#intro').textContent = 'Elige una de las dos cuentas del ensayo en desarrollo.';
 }
@@ -162,9 +173,10 @@ async function load() {
     result = await api('state');
   } catch (e) {
     if (runId !== epoch) return;
-    if (e.status === 401) {
+    if (e.status === 401 || e.status === 403) {
       reset();
       showLogin();
+      if (e.status === 403) message(e);
       return;
     }
     throw e;
@@ -211,10 +223,18 @@ async function load() {
     const p = pages().find((p) => p.id === (params.get('page') || pages()[0].id));
     const target = params.get('target') || 'page';
     if (!p || !p.targets.some((t) => t.id === target)) {
-      capture.hidden = true;
-      throw Object.assign(new Error('La página o el elemento no pertenece al catálogo del proyecto.'), {
+      select(
+        q('#page'),
+        pages().map((v) => [v.id, v.title]),
+        pages()[0].id,
+      );
+      targets('page');
+      reports();
+      message({
         status: 400,
+        message: 'Este elemento ya no está disponible. Elige una página y un elemento antes de enviar.',
       });
+      return;
     }
     select(
       q('#page'),
@@ -224,6 +244,8 @@ async function load() {
     targets(target);
   }
   reports();
+  if (testing && result.endsAt)
+    q('#expiry').textContent = 'La ronda de revisión termina el ' + format(result.endsAt * 1000) + '.';
 }
 function targets(id) {
   const p = pages().find((p) => p.id === q('#page').value);
@@ -412,6 +434,17 @@ function login(input) {
     await load();
   });
 }
+q('#access').onsubmit = (e) => {
+  e.preventDefault();
+  if (!testing) return;
+  const code = e.target.elements.code.value.replace(/[\s-]/g, '').toLowerCase();
+  e.target.reset();
+  if (!/^[a-f0-9]{44}$/.test(code)) {
+    message({ status: 400, message: 'Revisa que hayas copiado el código completo.' });
+    return;
+  }
+  login({ username: 'round-' + code.slice(0, 12), password: 'Az1!' + code.slice(12) });
+};
 q('#identity').onsubmit = (e) => {
   e.preventDefault();
   login(Object.fromEntries(new FormData(e.target)));

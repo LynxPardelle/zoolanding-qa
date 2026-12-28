@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createService } from '../src/service.mjs';
+import { boardTransaction } from '../src/aws.mjs';
 import { resolveProject } from '../src/catalog.mjs';
 import { Refusal, nonce } from '../src/validation.mjs';
 
@@ -50,22 +51,33 @@ function fixture(stage = 'development') {
       const membership = rows.get(key(grant));
       const active = rows.get(key(session));
       const version = rows.get(key(record))?.version ?? 0;
+      const windowKey = { pk: record.pk, sk: 'PILOT_WINDOW' };
+      const window = rows.get(key(windowKey));
       if (
         !membership?.active ||
         membership.role !== session.role ||
+        membership.grantVersion !== session.grantVersion ||
         !active ||
+        active.grantVersion !== session.grantVersion ||
         membership.ttl <= seconds() ||
         active.ttl <= seconds() ||
+        (stage === 'testing' &&
+          (!(record.ttl > seconds()) ||
+            record.ttl !== event.ttl ||
+            (version === 0 ? !!window : window?.endsAt !== record.ttl))) ||
         version !== record.version
       ) {
         throw Object.assign(new Error(), { name: 'TransactionCanceledException' });
       }
+      if (stage === 'testing' && version === 0)
+        rows.set(key(windowKey), { ...windowKey, endsAt: record.ttl });
       rows.set(key(record), structuredClone({ ...record, version: version + 1 }));
       events.push(structuredClone(event));
     },
   };
   function grant(sub, role, id = project, ttl = seconds() + 7200) {
     const row = { pk: resolveProject(id, 'development').pk, sk: 'MEMBER#' + sub, active: true, role, ttl };
+    if (stage === 'testing') row.grantVersion = randomUUID();
     rows.set(key(row), row);
     return row;
   }
@@ -120,9 +132,10 @@ function fixture(stage = 'development') {
 
 test('fail closed on inaccessible projects, inactive grants, missing sessions and ambiguous requests', async () => {
   const { call, login, post, first, list } = fixture();
-  for (const stage of ['testing', 'production', 'unknown']) {
+  for (const stage of ['production', 'unknown']) {
     await fixture(stage).login('one', project, undefined, 403);
   }
+  await fixture('testing').login('one', 'example', undefined, 403);
   await login('one', 'absent', undefined, 403);
   await login('two', 'example', undefined, 403);
   await call('login', null, { username: 'one', password: randomUUID() }, { code: 401 });
@@ -356,4 +369,162 @@ test('transaction conflicts and unexpected errors never leak diagnostics or part
   assert.equal((await list(next)).length, 0);
   store.save = save;
   assert.equal((await post(next, report, key)).id, 'QA-001');
+});
+
+test('testing rejects unversioned grants and rotated grants never reactivate old browser sessions', async () => {
+  const { login, post, call, first, list } = fixture('testing');
+  delete first.grantVersion;
+  await login('one', project, undefined, 403);
+  for (const value of [null, 'v4', '00000000-0000-1000-8000-000000000000']) {
+    first.grantVersion = value;
+    await login('one', project, undefined, 403);
+  }
+  first.grantVersion = randomUUID();
+  const old = await login('one');
+  const other = await login('two');
+  const operator = await login('ops');
+  const one = await post(old);
+  const two = await post(other);
+  first.active = false;
+  await call('state', old, {}, { code: 403 });
+  first.grantVersion = randomUUID();
+  first.active = true;
+  await post(old, report, undefined, 403);
+  await call('state', old, {}, { code: 403 });
+  const renewed = await login('one');
+  const state = await call('state', renewed);
+  assert.equal(state.stage, 'testing');
+  assert.deepEqual(
+    state.tickets.map((t) => t.id),
+    [one.id],
+  );
+  assert.equal(JSON.stringify(state).includes(first.grantVersion), false);
+  assert.deepEqual(
+    (await list(other)).map((t) => t.id),
+    [two.id],
+  );
+  assert.equal((await list(operator)).length, 2);
+  await call('ask', operator, { id: one.id, revision: 1, question: '¿Dónde?' });
+  await call('answer', other, { id: one.id, revision: 2, answer: 'Aquí.' }, { code: 403 });
+  await call('answer', renewed, { id: one.id, revision: 2, answer: 'En inicio.' });
+  delete first.grantVersion;
+  await call('state', renewed, {}, { code: 403 });
+});
+
+test('a grant rotated during a write cannot commit, including a legacy development upgrade', async () => {
+  for (const stage of ['development', 'testing']) {
+    const { login, post, list, first, store, events } = fixture(stage);
+    const user = await login('one');
+    const save = store.save;
+    store.save = async (...args) => {
+      first.grantVersion = randomUUID();
+      return save(...args);
+    };
+    await post(user, report, undefined, 409);
+    assert.equal(events.length, 0);
+    await post(user, report, undefined, 403);
+    store.save = save;
+    const replacement = await login('one');
+    assert.deepEqual(await list(replacement), []);
+    assert.equal((await post(replacement)).id, 'QA-001');
+    const saved = await store.get({ pk: first.pk, sk: 'BOARD' });
+    assert.equal(Object.hasOwn(saved, 'ttl'), stage === 'testing');
+    assert.equal(Object.hasOwn(events[0], 'ttl'), stage === 'testing');
+  }
+});
+
+test('the first testing write fixes the 30-day deadline, even across expiry and asynchronous cleanup', async (t) => {
+  let clock = 2_000_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+  const { login, post, call, first, grant, events, store } = fixture('testing');
+  const k = { pk: first.pk, sk: 'BOARD' };
+  const marker = { pk: first.pk, sk: 'PILOT_WINDOW' };
+  const user = await login('one');
+  assert.equal((await call('state', user)).endsAt, undefined);
+  await post(user, { ...report, expected: '' }, undefined, 400);
+  assert.equal(await store.get(k), undefined);
+  assert.equal(await store.get(marker), undefined);
+  clock += 120_000;
+  const endsAt = seconds() + 30 * 86400;
+  const idempotency = randomUUID();
+  const { id } = await post(user, report, idempotency);
+  assert.equal((await store.get(k)).ttl, endsAt);
+  assert.deepEqual(await store.get(marker), { ...marker, endsAt });
+  clock = (endsAt - 60) * 1000;
+  grant('ops', 'operator');
+  grant('one', 'reporter');
+  const op = await login('ops');
+  const renewed = await login('one');
+  await call('update', op, { id, revision: 1, status: 'doing', ...internal });
+  assert.equal((await call('state', renewed)).expires, endsAt * 1000);
+  assert.equal((await call('state', renewed)).endsAt, endsAt);
+  assert.equal((await store.get(k)).ttl, endsAt);
+  assert.deepEqual(
+    events.map((e) => e.ttl),
+    [endsAt, endsAt],
+  );
+  clock = endsAt * 1000;
+  assert.match((await call('state', op, {}, { code: 410 })).error, /Contacta al equipo/);
+  await post(renewed, report, idempotency, 410);
+  await store.drop(k);
+  await call('state', renewed, {}, { code: 410 });
+  await post(renewed, report, undefined, 410);
+  assert.equal(events.length, 2);
+  assert.equal(await store.get(k), undefined);
+  await call('logout', renewed);
+});
+
+test('the DynamoDB transaction pins the session, grant, initial window and immutable event deadline', () => {
+  const pk = 'PROJECT#demo#demo';
+  const session = { pk: 'SESSION#fixture', sk: 'AUTH', role: 'operator' };
+  const member = { pk, sk: 'MEMBER#fixture' };
+  const board = { pk, sk: 'BOARD', version: 0 };
+  const event = { ticket: 'QA-001', revision: 1 };
+  const run = () => boardTransaction('fixture', board, session, member, event).TransactItems;
+  const legacy = run();
+  assert.equal(legacy.length, 4);
+  for (const row of legacy.slice(0, 2))
+    assert.match(row.ConditionCheck.ConditionExpression, /attribute_not_exists\(#g\)/);
+  session.grantVersion = randomUUID();
+  board.ttl = event.ttl = seconds() + 30 * 86400;
+  const created = run();
+  for (const row of created.slice(0, 2)) {
+    assert.match(row.ConditionCheck.ConditionExpression, /#g = :grant/);
+    assert.equal(row.ConditionCheck.ExpressionAttributeNames['#g'], 'grantVersion');
+    assert.equal(row.ConditionCheck.ExpressionAttributeValues[':grant'], session.grantVersion);
+  }
+  assert.equal(created[4].Put.ConditionExpression, 'attribute_not_exists(pk)');
+  assert.deepEqual(created[4].Put.Item, { pk, sk: 'PILOT_WINDOW', endsAt: board.ttl });
+  board.version = 1;
+  const changed = run();
+  assert.match(changed[2].Put.ConditionExpression, /#t = :end AND #t > :now/);
+  assert.equal(changed[3].Put.Item.ttl, board.ttl);
+  assert.equal(changed[4].ConditionCheck.ExpressionAttributeValues[':end'], board.ttl);
+  event.ttl++;
+  assert.throws(run, { status: 410 });
+  board.ttl = event.ttl = seconds();
+  assert.throws(run, { status: 410 });
+});
+
+test('testing refuses a mismatched or missing project window even when the board still exists', async () => {
+  const { login, post, call, first, store } = fixture('testing');
+  const user = await login('one');
+  await post(user);
+  const marker = { pk: first.pk, sk: 'PILOT_WINDOW' };
+  await store.put({ ...marker, endsAt: seconds() + 120 });
+  await call('state', user, {}, { code: 410 });
+  await store.drop(marker);
+  await post(user, report, undefined, 410);
+});
+
+test('the service saves a monotonic counter independently of the retained tickets', async () => {
+  const { login, post, first, store } = fixture();
+  const user = await login('one');
+  await post(user);
+  const key = { pk: first.pk, sk: 'BOARD' };
+  const existing = await store.get(key);
+  assert.equal(existing.lastTicket, 1);
+  await store.put({ ...existing, tickets: [], owners: {}, receipts: {} });
+  assert.equal((await post(user)).id, 'QA-002');
+  assert.equal((await store.get(key)).lastTicket, 2);
 });

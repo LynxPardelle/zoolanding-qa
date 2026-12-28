@@ -4,6 +4,18 @@ Parameters:
   Stage:
     Type: String
     AllowedValues: [development, testing, production]
+  TestingZone:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^Z[A-Z0-9]+$'
+Rules:
+  TestingDns:
+    RuleCondition: !Equals [!Ref Stage, testing]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref TestingZone, '']]
+        AssertDescription: A hosted zone is required for the testing portal
+Conditions:
+  IsTesting: !Equals [!Ref Stage, testing]
 Resources:
   Records:
     Type: AWS::DynamoDB::Table
@@ -55,7 +67,43 @@ Resources:
     Properties:
       Name: !Ref AWS::StackName
       ProtocolType: HTTP
-      DisableExecuteApiEndpoint: false
+      DisableExecuteApiEndpoint: !If [IsTesting, true, false]
+  TestCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Condition: IsTesting
+    Properties:
+      DomainName: qa-test.zooberiahsystems.com
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: qa-test.zooberiahsystems.com
+          HostedZoneId: !Ref TestingZone
+  TestPortal:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: IsTesting
+    Properties:
+      DomainName: qa-test.zooberiahsystems.com
+      DomainNameConfigurations:
+        - CertificateArn: !Ref TestCertificate
+          EndpointType: REGIONAL
+          SecurityPolicy: TLS_1_2
+  TestMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: IsTesting
+    Properties:
+      ApiId: !Ref Api
+      DomainName: !Ref TestPortal
+      Stage: !Ref StageBinding
+  TestDns:
+    Type: AWS::Route53::RecordSet
+    Condition: IsTesting
+    DependsOn: TestMapping
+    Properties:
+      HostedZoneId: !Ref TestingZone
+      Name: qa-test.zooberiahsystems.com.
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt TestPortal.RegionalDomainName
+        HostedZoneId: !GetAtt TestPortal.RegionalHostedZoneId
   StageBinding:
     Type: AWS::ApiGatewayV2::Stage
     Properties:
@@ -109,7 +157,7 @@ Resources:
           QA_TABLE: !Ref Records
           QA_POOL: !Ref Accounts
           QA_CLIENT: !Ref Client
-          QA_ORIGIN: !Sub https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+          QA_ORIGIN: !If [IsTesting, 'https://qa-test.zooberiahsystems.com', !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}']
       Code:
         ZipFile: |
           exports.handler = async () => ({statusCode:503,body:'QA unavailable'});
@@ -139,4 +187,4 @@ Outputs:
   ClientId: {Value: !Ref Client}
   FunctionName: {Value: !Ref Service}
   ApiOrigin:
-    Value: !Sub https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+    Value: !If [IsTesting, 'https://qa-test.zooberiahsystems.com', !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}']

@@ -18,6 +18,7 @@ function fixture() {
     changes: ['Botón más visible en móvil.'],
   };
   const board = {
+    ttl: Math.floor(Date.now() / 1000) + 3600,
     tickets: [
       { id: 'QA-002', revision: 3, status: 'doing' },
       { id: 'QA-001', revision: 4, status: 'done', note: 'Internal only', actual: 'Raw report' },
@@ -121,6 +122,14 @@ test('approval, trusted destination and current done revisions are mandatory bef
   assert.equal(calls.reservations.length + calls.sends.length, 0);
 });
 
+test('a closed testing board cannot prepare a draft', async () => {
+  const { board, preview } = fixture();
+  board.ttl = 1;
+  await assert.rejects(preview(), /window unavailable/);
+  delete board.ttl;
+  await assert.rejects(preview(), /window unavailable/);
+});
+
 test('reservation checks board and mapping atomically before sending only reviewed text', async () => {
   const { input, submit, preview, calls, services, store, release } = fixture();
   const { reviewDigest, body } = await preview();
@@ -131,7 +140,10 @@ test('reservation checks board and mapping atomically before sending only review
   const [boardCheck, routeCheck, reservation] = calls.reservations[0].TransactItems;
   assert.equal(boardCheck.ConditionCheck.Key.sk, 'BOARD');
   assert.match(boardCheck.ConditionCheck.ConditionExpression, /#t\[1\].#r/);
-  assert.deepEqual(boardCheck.ConditionCheck.ExpressionAttributeValues, {
+  assert.match(boardCheck.ConditionCheck.ConditionExpression, /#ttl > :now/);
+  const { ':end': end, ':now': now, ...values } = boardCheck.ConditionCheck.ExpressionAttributeValues;
+  assert.ok(now > 0 && now < end);
+  assert.deepEqual(values, {
     ':done': 'done',
     ':i0': 'QA-001',
     ':r0': 4,

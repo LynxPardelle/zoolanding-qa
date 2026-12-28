@@ -10,7 +10,7 @@ Private change requests for websites and software. A reporter picks a catalogued
 | testing | testing | Acceptance testing after promotion |
 | main | production | Approved releases only |
 
-Start with the [development branch](https://github.com/LynxPardelle/zoolanding-qa/tree/development) for the implementation and pilot instructions. The initial main and testing branches are a bootstrap only. Each promotion requires its own pull request. A code push does not automatically deploy.
+Start with the [development branch](https://github.com/LynxPardelle/zoolanding-qa/tree/development) for the implementation and pilot instructions. The initial main branch is a bootstrap only. Testing is a private, time-limited round on the reviewed website. Each promotion requires its own pull request. A code push does not automatically deploy.
 
 The QA service owns the private backlog. Confirmed proposals from an authorized Solicitudes reviewer can become individual QA tasks. Only completed, verified work is eligible for a separate operator-reviewed draft in [Logs of Change](https://github.com/LynxPardelle/logs-of-change). QA has no authority to accept or publish deliveries.
 
@@ -19,6 +19,7 @@ The QA service owns the private backlog. Confirmed proposals from an authorized 
 
 Use Node 24. Run `npm ci`, `npm test` and `npm run build`. The browser trial uses synthetic identities, isolated AWS development resources and a trusted local gateway. Read the operational boundary before launching it.
 
+- [Private testing access](docs/testing.md)
 - [Setup, limits, release checks and rollback](docs/operations.md)
 - [Connect a website or application](docs/onboarding.md)
 - [Bring in confirmed assistant proposals](docs/solicitudes.md)

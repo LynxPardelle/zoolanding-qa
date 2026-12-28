@@ -20,7 +20,26 @@
         <small>Acceso privado</small>
         <h1>Revisión de proyecto</h1>
         <p id="intro">Inicia sesión con tu cuenta de QA para ver este proyecto.</p>
-        <form id="identity">
+        <form id="access" hidden>
+          <label
+            >Código de acceso
+            <input
+              name="code"
+              type="password"
+              required
+              autocomplete="current-password"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="70"
+              placeholder="Pega aquí tu código privado"
+            />
+          </label>
+          <button>Entrar al proyecto</button>
+          <p class="fine">
+            Usa el código que recibiste por separado. Si caducó, pide al equipo de ZooBeriah que lo renueve.
+          </p>
+        </form>
+        <form id="identity" hidden>
           <label>Usuario<input required autocomplete="username" name="username" maxlength="100" /></label>
           <label
             >Contraseña<input
@@ -87,6 +106,7 @@
         <div id="confirm" hidden></div>
         <h2>Mis reportes</h2>
         <div id="mine"></div>
+        <p class="fine" id="expiry"></p>
       </section>
       <section id="review" hidden>
         <small class="project"></small>

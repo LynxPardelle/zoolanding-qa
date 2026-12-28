@@ -3,7 +3,7 @@
     "id": "zooberiah",
     "tenant": "zoo",
     "title": "ZooBeriah Systems",
-    "stages": ["development"],
+    "stages": ["development", "testing"],
     "pages": [
       {
         "id": "home",
