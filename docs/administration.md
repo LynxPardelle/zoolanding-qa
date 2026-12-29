@@ -2,6 +2,8 @@
 
 Open the [cross-project overview](overview.md) at `/projects` or the individual board at `/board?project=zooberiah` in a trusted browser. Sign in with the permanent Cognito username and password. A temporary reviewer can still choose **Usar código temporal**. The board and overview offer named sign-in. Client review links support a code or an active [email invitation](invitations.md). Reauthenticate after a permission change. Only a current root operator with the explicit `manageLandings` grant can see all registered sites, their tickets and their client lists. An ordinary operator stays scoped to their project. Code delivery and administrative recovery remain separate from client self-service.
 
+For a single client sign-in across sites, follow [the mailbox linking procedure](client-portal.md). Confirm ownership of the alias and its history before linking. A renewal or revocation removes that link.
+
 ## Configure a site
 
 1. Choose an existing project or **+ Agregar sitio**. Enter a public display name and the exact existing ZooLandingPage TEST draft domain, without a protocol or path. A new registration enables review of the home page. This does not deploy a draft or provision a domain.

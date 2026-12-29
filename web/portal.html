@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es-MX" data-stage="__QA_STAGE__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Portal de clientes · ZooBeriah QA</title>
+    <link rel="stylesheet" href="/qa.css" />
+    <link rel="stylesheet" href="/screenshot.css" />
+    <link rel="stylesheet" href="/decision.css" />
+    <link rel="stylesheet" href="/portal.css" />
+    <script type="module" src="/portal.js"></script>
+  </head>
+  <body>
+    <header>
+      <span class="brand">ZooBeriah <b>QA</b></span>
+      <div id="controls" hidden>
+        <button id="refresh" class="secondary">Actualizar</button>
+        <button id="logout">Salir</button>
+      </div>
+    </header>
+    <main>
+      <noscript>Activa JavaScript para abrir el portal de clientes.</noscript>
+      <p id="notice" role="status">Consultando tu sesión…</p>
+      <p id="alert" role="alert" tabindex="-1"></p>
+      <button id="retry" hidden>Volver a intentar</button>
+      <section id="login" hidden>
+        <small>Portal de clientes · Pruebas</small>
+        <h1>Seguimiento de proyectos</h1>
+        <form id="request">
+          <p>
+            Usa el correo que el equipo vinculó a tus proyectos para responder preguntas y aprobar cambios.
+          </p>
+          <label
+            >Correo electrónico
+            <input
+              id="email"
+              type="email"
+              autocomplete="email"
+              maxlength="254"
+              spellcheck="false"
+              autocapitalize="off"
+              required
+            />
+          </label>
+          <button>Enviar código</button>
+        </form>
+        <form id="verify" hidden>
+          <p id="code-hint">
+            Si tu correo tiene acceso, recibirás un código de un solo uso. Escríbelo aquí antes de 10 minutos.
+            Revisa también el correo no deseado.
+          </p>
+          <label
+            >Código de 8 dígitos
+            <input
+              id="code"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="8"
+              pattern="[0-9]{8}"
+              aria-describedby="code-hint"
+              required
+            />
+          </label>
+          <button>Entrar</button>
+          <button type="button" class="secondary" id="change">Cambiar correo o pedir otro código</button>
+        </form>
+        <p class="fine">
+          Para crear un reporte nuevo usa el botón de QA en la página de pruebas y tu acceso al proyecto.
+        </p>
+      </section>
+      <section id="workspace" hidden></section>
+    </main>
+  </body>
+</html>
