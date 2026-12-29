@@ -27,6 +27,10 @@ const assets = new Map(
     'admin.css',
     'alerts.js',
     'alerts.css',
+    'rounds.js',
+    'rounds.css',
+    'decision.js',
+    'decision.css',
     'screenshot.js',
     'screenshot.css',
   ].map((file) => [

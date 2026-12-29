@@ -308,6 +308,19 @@ label :is(select, input, textarea) {
 .verify {
   --dot: #a77311;
 }
+.awaiting {
+  --dot: #8c4e8e;
+}
+@media (min-width: 1051px) {
+  #board.with-approvals {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1051px) and (max-width: 1250px) {
+  #board.with-approvals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
 .done {
   --dot: #007754;
 }

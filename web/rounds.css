@@ -1,0 +1,115 @@
+.qa-rounds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: clamp(14px, 2vw, 22px);
+  margin: 0 0 18px;
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.qa-rounds * {
+  min-width: 0;
+}
+main:has(#report:not([hidden])) .qa-rounds {
+  max-width: 610px;
+  margin-inline: auto;
+}
+.qa-rounds [role='alert'] {
+  flex-basis: 100%;
+}
+.qa-round-summary {
+  flex: 2 1 340px;
+  font-size: 14px;
+}
+.qa-rounds h2,
+.qa-rounds h3 {
+  margin: 0;
+  line-height: 1.25;
+  font-size: 21px;
+}
+.qa-rounds h3 {
+  font-size: 18px;
+}
+.qa-rounds p {
+  margin: 5px 0 0;
+}
+.qa-rounds progress {
+  display: block;
+  width: min(100%, 340px);
+  height: 12px;
+  margin: 8px 0 4px;
+  accent-color: var(--green);
+}
+.qa-round-line,
+.qa-round-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qa-round-line {
+  margin-bottom: 6px;
+}
+.qa-round-phase {
+  border-radius: 20px;
+  padding: 3px 10px;
+  font-size: 13px;
+  font-weight: 650;
+  background: #e7f1ed;
+  color: #0a574e;
+}
+.qa-round-phase.review {
+  background: #fff4d6;
+  color: #694311;
+}
+.qa-round-phase.closed {
+  background: #e9f0f8;
+  color: #274968;
+}
+.qa-round-tools {
+  flex: 1 1 320px;
+  display: grid;
+  gap: 10px;
+}
+.qa-round-tools:empty {
+  display: none;
+}
+.qa-round-tools label {
+  font-size: 14px;
+}
+.qa-round-tools select {
+  font-size: 16px;
+  text-overflow: ellipsis;
+}
+.qa-rounds button {
+  width: auto;
+  max-width: 100%;
+  padding: 9px 14px;
+  font-size: 15px;
+}
+.qa-rounds button[aria-describedby]:disabled {
+  cursor: not-allowed;
+}
+.qa-round-editor {
+  flex: 1 1 100%;
+  padding-top: 14px;
+  border-top: 1px solid var(--edge);
+}
+.qa-round-editor form {
+  margin: 12px 0 0;
+  max-width: 590px;
+}
+.qa-round-close {
+  background: #993422;
+}
+.qa-round-close:hover {
+  background: #742217;
+}
+@media (max-width: 520px) {
+  .qa-rounds button {
+    flex: 1 1 145px;
+  }
+}

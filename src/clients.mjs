@@ -118,7 +118,7 @@ export function changeClient({ roster, pk, action, id, alias, days, endsAt, now 
   if (row.active) {
     ensure(Number.isInteger(days) && days >= 1 && days <= 14, 'Elige entre 1 y 14 días de acceso.');
     row.expires = Math.min(now + days * 86400, endsAt ?? Infinity);
-    ensure(timestamp(row.expires) && row.expires > now, 'Esta ronda de pruebas terminó.', 410);
+    ensure(timestamp(row.expires) && row.expires > now, 'El plazo de pruebas del proyecto terminó.', 410);
     code = randomBytes(22).toString('hex');
     row.digest = digest(pk, row, code).toString('hex');
   } else {

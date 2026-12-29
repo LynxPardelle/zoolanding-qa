@@ -4,7 +4,10 @@ const reportFields = ['page', 'target', 'kind', 'impact', 'actual', 'expected', 
 const pinFields = ['pinX', 'pinY', 'pinWidth', 'pinHeight'];
 const markedFields = [...reportFields, ...pinFields];
 const publicFields = ['id', ...reportFields, 'createdAt', 'updatedAt', 'status', 'revision'];
-const statuses = ['new', 'doing', 'blocked', 'verify', 'done'];
+const updateFields = ['id', 'revision', 'status', 'assignee', 'note', 'evidence'];
+const decisionFields = ['id', 'revision', 'decision'];
+const decisions = ['approve', 'changes'];
+const validRound = (id) => Number.isInteger(id) && id >= 0 && id <= 100;
 
 const moves = {
   new: ['doing', 'blocked'],
@@ -13,6 +16,13 @@ const moves = {
   verify: ['done', 'doing', 'blocked'],
   done: ['doing'],
 };
+
+const reviewMoves = {
+  ...moves,
+  verify: ['awaiting', 'doing', 'blocked'],
+  awaiting: ['doing'],
+};
+const statuses = Object.keys(reviewMoves);
 
 function exact(input, fields) {
   ensure(
@@ -70,6 +80,74 @@ function plain(input, limit = 500) {
   return value.trim();
 }
 
+function reviewText(input) {
+  const text = plain(input);
+  // NFC can expand a few characters. Keep stored values within the same bound.
+  ensure(text.length <= 500, 'Usa texto de hasta 500 caracteres.');
+  return text;
+}
+
+function validStoredText(value, required) {
+  try {
+    return reviewText(value) === value && (!required || value.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+function publicReview(ticket, invalid) {
+  const { roundId, status, revision, summary } = ticket;
+  if (!Object.hasOwn(ticket, 'roundId')) {
+    ensure(status !== 'awaiting', invalid, 503);
+    return {};
+  }
+  ensure(
+    validRound(roundId) &&
+      statuses.includes(status) &&
+      Number.isSafeInteger(revision) &&
+      revision > 0 &&
+      Array.isArray(ticket.decisions),
+    invalid,
+    503,
+  );
+  const history = [];
+  for (const entry of ticket.decisions) {
+    const { revision: proposal, decision, comment, summary, at } = entry ?? {};
+    ensure(
+      Number.isSafeInteger(proposal) &&
+        proposal > (history.at(-1)?.revision ?? 0) &&
+        proposal < revision &&
+        decisions.includes(decision) &&
+        validStoredText(comment, decision === 'changes') &&
+        validStoredText(summary, true) &&
+        typeof at === 'string' &&
+        Number.isFinite(Date.parse(at)) &&
+        new Date(at).toISOString() === at,
+      invalid,
+      503,
+    );
+    history.push({ revision: proposal, decision, comment, summary, at });
+  }
+  const result = { roundId, decisions: history };
+  if (status === 'awaiting' || status === 'done') {
+    ensure(
+      [ticket.assignee, ticket.note, ticket.evidence].every((v) => typeof v === 'string' && v.trim()) &&
+        (ticket.clarifications === undefined ||
+          (Array.isArray(ticket.clarifications) && ticket.clarifications.every((c) => c.answer))),
+      invalid,
+      503,
+    );
+    if (status === 'awaiting') {
+      ensure(validStoredText(summary, true), invalid, 503);
+      result.summary = summary;
+    } else {
+      const last = history.at(-1);
+      ensure(last?.decision === 'approve' && last.revision + 1 === revision, invalid, 503);
+    }
+  }
+  return result;
+}
+
 // Never project an arbitrary stored property to a reporter, including nested conversation metadata.
 function publicTicket(ticket) {
   const invalid = 'No se pudo verificar la información del reporte.';
@@ -92,7 +170,7 @@ function publicTicket(ticket) {
         : { question: pair.question, answer: pair.answer };
     });
   }
-  return result;
+  return { ...result, ...publicReview(ticket, invalid) };
 }
 
 // Pure board operations. Persistence and requester isolation belong to the authenticated service.
@@ -133,7 +211,8 @@ export class Board {
     );
   }
 
-  report(input, key) {
+  report(input, key, roundId) {
+    ensure(roundId === undefined || validRound(roundId), 'Revisa la ronda del reporte.');
     const pin = readPin(input, 400);
     exact(input, pin ? markedFields : reportFields);
     ensure(
@@ -164,7 +243,7 @@ export class Board {
     const receipt = this.#receipts.get(key.toLowerCase());
     if (receipt) {
       ensure(
-        markedFields.every((k) => receipt[k] === fields[k]),
+        receipt.roundId === roundId && markedFields.every((k) => receipt[k] === fields[k]),
         'Este envío ya tiene otro contenido.',
         409,
       );
@@ -176,6 +255,7 @@ export class Board {
     const ticket = {
       id,
       ...fields,
+      ...(roundId === undefined ? {} : { roundId, decisions: [] }),
       createdAt: now,
       updatedAt: now,
       status: 'new',
@@ -206,6 +286,7 @@ export class Board {
     const card = this.#current(input);
     const { status, revision, clarifications = [] } = card.ticket;
     ensure(status !== 'done', 'Reabre el reporte antes de preguntar.', 409);
+    ensure(status !== 'awaiting', 'Retira la propuesta antes de preguntar.', 409);
     ensure(!clarifications.some((c) => !c.answer), 'Ya hay una pregunta pendiente.', 409);
     ensure(clarifications.length < 5, 'Se permiten cinco preguntas por reporte.', 409);
     const question = plain(input.question);
@@ -239,25 +320,62 @@ export class Board {
     return structuredClone(card.ticket);
   }
 
+  decide(input) {
+    const hasComment = Object.hasOwn(input ?? {}, 'comment');
+    exact(input, hasComment ? [...decisionFields, 'comment'] : decisionFields);
+    const card = this.#current(input);
+    const { status, revision, summary, ...ticket } = card.ticket;
+    ensure(status === 'awaiting', 'No hay una propuesta pendiente de revisión.', 409);
+    const decision = choice(input.decision, decisions);
+    const comment = hasComment ? reviewText(input.comment) : '';
+    ensure(decision === 'approve' || comment, 'Indica qué ajustes faltan.');
+    const at = new Date().toISOString();
+    card.ticket = {
+      ...ticket,
+      status: decision === 'approve' ? 'done' : 'doing',
+      revision: revision + 1,
+      updatedAt: at,
+      decisions: [...ticket.decisions, { revision, decision, comment, summary, at }],
+    };
+    if (decision === 'changes') card.internal.evidence = '';
+    return structuredClone(card.ticket);
+  }
+
   update(input) {
-    exact(input, ['id', 'revision', 'status', 'assignee', 'note', 'evidence']);
+    exact(input, input?.status === 'awaiting' ? [...updateFields, 'summary'] : updateFields);
     const card = this.#current(input);
     const { status: before, revision, clarifications = [] } = card.ticket;
     const status = choice(input.status, statuses);
+    const requiresReview = card.ticket.roundId !== undefined;
+    const allowed = requiresReview ? reviewMoves : moves;
+    const locked = requiresReview && (before === 'awaiting' || before === 'done');
     const pending = clarifications.some((c) => !c.answer);
     ensure(!pending || status === 'blocked', 'Espera la respuesta del cliente antes de avanzar.', 409);
-    ensure(status === before || moves[before].includes(status), 'Movimiento de estado no permitido.', 409);
+    ensure(
+      (!locked && status === before) || allowed[before]?.includes(status),
+      'Movimiento de estado no permitido.',
+      409,
+    );
     const assignee = plain(input.assignee, 60);
     const note = plain(input.note);
     const supplied = plain(input.evidence);
     const evidence =
-      status === 'doing' && before !== 'doing' && supplied === card.internal.evidence ? '' : supplied;
+      locked || (status === 'doing' && before !== 'doing' && supplied === card.internal.evidence)
+        ? ''
+        : supplied;
     ensure(!/[\n\u2028\u2029]/u.test(assignee), 'Indica el responsable en una línea.');
     if (status === 'blocked' && !pending) ensure(note, 'Anota el motivo del bloqueo.');
     if (status === 'done')
       ensure(assignee && note && evidence, 'Para cerrar, indica responsable, nota y evidencia.');
-    // Replace the snapshot so a retry always returns the original public receipt.
-    card.ticket = { ...card.ticket, status, revision: revision + 1, updatedAt: new Date().toISOString() };
+    // An operator may withdraw a proposal, never rewrite the revision under review.
+    const next = { ...card.ticket, status, revision: revision + 1, updatedAt: new Date().toISOString() };
+    delete next.summary;
+    if (status === 'awaiting') {
+      ensure(assignee && note && evidence, 'Para solicitar revisión, indica responsable, nota y evidencia.');
+      next.summary = reviewText(input.summary);
+      ensure(next.summary, 'Resume el cambio para el cliente.');
+    }
+    card.ticket = next;
     card.internal = { assignee, note, evidence };
     return structuredClone({ ...card.ticket, ...card.internal });
   }

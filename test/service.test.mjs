@@ -1101,3 +1101,294 @@ test('failed mail does not discard a report or send twice on retry, and expired 
   assert.equal(sent.length, 3);
   assert.ok(!(await call('state', manager)).alerts.unconfirmed);
 });
+
+const opening = { action: 'open', version: 0, name: 'Ajustes de portada', release: 'v2' };
+const proposal = 'Ajustamos el título para pantallas pequeñas.';
+
+async function enableRounds(store, roundsEnabled = true) {
+  const registry = await store.get(REGISTRY);
+  await store.put({ ...registry, roundsEnabled, version: registry.version + 1 });
+}
+
+async function propose(call, operator, id) {
+  await call('update', operator, { ...internal, id, revision: 1, status: 'doing' });
+  await call('update', operator, { ...internal, id, revision: 2, status: 'verify' });
+  await call('update', operator, { ...internal, id, revision: 3, status: 'awaiting', summary: proposal });
+}
+
+test('rounds are opt-in for testing, preserve legacy and imported reports, and protect ungrouped reviews', async () => {
+  const { manager, reporter, call, list, post, store } = await followup();
+  assert.equal((await call('state', manager)).rounds, undefined);
+  await call('rounds', manager, opening, { code: 403 });
+  await post(reporter, { ...report, roundId: 0 }, undefined, 400);
+  const legacy = await post(reporter);
+  await enableRounds(store);
+  const ungrouped = await post(reporter);
+  const imported = await call('import', manager, { ref: nonce(), summary: 'Cambio del menú' });
+  await enableRounds(store, false);
+  const [old, current, external] = await list(manager);
+  assert.equal(old.roundId, undefined);
+  assert.equal(external.roundId, undefined);
+  assert.equal(current.roundId, 0);
+  assert.deepEqual(current.decisions, []);
+  assert.equal((await list(reporter)).length, 2);
+  for (const { id } of [legacy, imported]) {
+    await call('update', manager, { ...internal, id, revision: 1, status: 'doing' });
+    await call('update', manager, { ...internal, id, revision: 2, status: 'verify' });
+    await call('update', manager, { ...internal, id, revision: 3, status: 'done' });
+  }
+  await propose(call, manager, ungrouped.id);
+  const { id } = ungrouped;
+  await call('decision', reporter, { id, revision: 4, decision: 'approve' });
+  assert.equal((await list(reporter))[1].status, 'done');
+  await call('update', manager, { ...internal, id, revision: 5, status: 'doing' });
+  await call('update', manager, { ...internal, id, revision: 6, status: 'verify' });
+  await call('update', manager, { ...internal, id, revision: 7, status: 'done' }, { code: 409 });
+  assert.equal((await list(reporter))[1].decisions[0].revision, 4);
+});
+
+test('a manager opens, pauses, resumes and closes one reviewed round with immutable deadlines and private notifications', async () => {
+  const { login, manager, reporter, call, list, post, store, first, activate, events, sent } =
+    await followup();
+  await enableRounds(store);
+  await activate(manager);
+  await activate(reporter);
+  const operator = await login('ops');
+  const other = await login('two');
+  const initial = events.length;
+  const control = (action, version, code = 200) =>
+    call('rounds', manager, { action, version, id: 1 }, { code });
+  for (const user of [operator, reporter]) {
+    assert.equal((await call('state', user)).rounds.manage, false);
+    await call('rounds', user, opening, { code: 403 });
+  }
+  await call('rounds', manager, opening, { code: 403, headers: { 'x-qa-csrf': nonce() } });
+  await call('rounds', manager, { ...opening, name: 'https://example.invalid' }, { code: 400 });
+  await call('rounds', manager, opening);
+  const windowKey = { pk: first.pk, sk: 'PILOT_WINDOW' };
+  const { endsAt } = await store.get(windowKey);
+  const started = await call('state', manager);
+  assert.equal(started.rounds.manage, true);
+  assert.equal(started.rounds.items[0].phase, 'open');
+  assert.equal(started.endsAt, endsAt);
+  assert.equal(started.reviewSite, undefined);
+  assert.deepEqual((await call('state', reporter)).reviewSite, {
+    domain: landing.domain,
+    origin: landingOrigin,
+  });
+  await call('rounds', manager, opening, { code: 409 });
+  await control('close', 1, 409);
+  await post(reporter, report, undefined, 409);
+  await post(reporter, { ...report, roundId: 0 }, undefined, 409);
+  const screenshot = encode(sample());
+  const data = { ...report, roundId: 1, screenshot };
+  const key = randomUUID();
+  const receipt = await post(reporter, data, key);
+  const { id } = receipt;
+  await control('review', 1);
+  await post(reporter, data, undefined, 409);
+  assert.deepEqual(await post(reporter, data, key), receipt);
+  await post(reporter, { ...data, roundId: 2 }, key, 409);
+  await control('resume', 1, 409);
+  await control('resume', 2);
+  assert.equal((await call('state', reporter)).rounds.items[0].phase, 'open');
+  await control('review', 3);
+  await control('close', 4, 409);
+  await propose(call, operator, id);
+  const [pending] = await list(reporter);
+  assert.equal(pending.hasScreenshot, true);
+  assert.equal(pending.summary, proposal);
+  assert.equal(pending.roundId, 1);
+  for (const field of Object.keys(internal)) assert.equal(pending[field], undefined);
+  assert.deepEqual(await list(other), []);
+  const approve = { id, revision: 4, decision: 'approve' };
+  for (const who of [operator, manager, other]) await call('decision', who, approve, { code: 403 });
+  await call('decision', reporter, approve, { code: 403, headers: { origin: landingOrigin } });
+  await call('decision', reporter, { ...approve, decision: 'changes' }, { code: 400 });
+  await control('close', 4, 409);
+  const comment = 'Falta ajustar el margen izquierdo.';
+  await call('decision', reporter, { ...approve, decision: 'changes', comment });
+  assert.equal((await list(operator))[0].evidence, '');
+  await control('close', 4, 409);
+  await call('update', operator, { ...internal, id, revision: 5, status: 'verify' });
+  const summary = 'Ajustamos el margen.';
+  await call('update', operator, { ...internal, id, revision: 6, status: 'awaiting', summary });
+  await call('decision', reporter, approve, { code: 409 });
+  const decision = { ...approve, revision: 7 };
+  assert.deepEqual(await call('decision', reporter, decision), { id, status: 'done' });
+  await call('decision', reporter, decision, { code: 409 });
+  await control('close', 4);
+  await control('resume', 5, 409);
+  await call('update', manager, { ...internal, id, revision: 8, status: 'doing' }, { code: 409 });
+  await call('ask', operator, { id, revision: 8, question: '¿Algo más?' }, { code: 409 });
+  assert.deepEqual(await post(reporter, data, key), receipt);
+  await post(reporter, data, undefined, 409);
+  await call('rounds', manager, { ...opening, name: 'Segunda revisión', version: 5 });
+  assert.deepEqual(
+    (await call('state', other)).rounds.items.map((r) => r.id),
+    [2],
+  );
+  const state = await call('state', reporter);
+  assert.deepEqual(
+    state.rounds.items.map((r) => r.phase),
+    ['closed', 'open'],
+  );
+  assert.deepEqual(
+    state.tickets[0].decisions.map((d) => [d.revision, d.decision]),
+    [
+      [4, 'changes'],
+      [7, 'approve'],
+    ],
+  );
+  assert.equal(state.endsAt, endsAt);
+  assert.equal((await store.get(windowKey)).endsAt, endsAt);
+  const audit = events.slice(initial);
+  assert.ok(audit.every((e) => e.ttl === endsAt));
+  assert.deepEqual(
+    audit.filter((e) => e.action === 'rounds').map((e) => [e.revision, e.status]),
+    [
+      [1, 'open'],
+      [2, 'review'],
+      [3, 'open'],
+      [4, 'review'],
+      [5, 'closed'],
+      [6, 'open'],
+    ],
+  );
+  assert.deepEqual(
+    audit.filter((e) => e.ticket === id).map((e) => [e.action, e.revision, e.status]),
+    [
+      ['report', 1, 'new'],
+      ['update', 2, 'doing'],
+      ['update', 3, 'verify'],
+      ['update', 4, 'awaiting'],
+      ['decision', 5, 'doing'],
+      ['update', 6, 'verify'],
+      ['update', 7, 'awaiting'],
+      ['decision', 8, 'done'],
+    ],
+  );
+  const notices = sent.filter((m) => m.kind !== 'verify');
+  assert.deepEqual(
+    notices.map((m) => [m.scope, m.kind, m.status]),
+    [
+      ['team', 'report', 'new'],
+      ['client', 'receipt', 'new'],
+      ['client', 'status', 'doing'],
+      ['client', 'status', 'verify'],
+      ['client', 'status', 'awaiting'],
+      ['team', 'changes', 'doing'],
+      ['client', 'status', 'verify'],
+      ['client', 'status', 'awaiting'],
+      ['team', 'approved', 'done'],
+    ],
+  );
+  for (const msg of notices) {
+    const text = noticeMessage('https://qa-test.example.test', msg).Content;
+    const page = msg.scope === 'team' ? '/board' : '/report';
+    assert.ok(text.Simple.Body.Text.Data.includes(page + '?project=' + project + '#ticket=' + id));
+    const rendered = JSON.stringify([text, audit]);
+    for (const value of [
+      proposal,
+      comment,
+      summary,
+      screenshot,
+      msg.email,
+      ...Object.values(internal),
+      report.expected,
+      opening.name,
+    ])
+      assert.ok(!rendered.includes(value));
+  }
+});
+
+test('rotating a grant during approval leaves the proposal pending, with no event or notification', async () => {
+  const { manager, reporter, call, list, login, post, store, first, activate, sent, events } =
+    await followup();
+  await enableRounds(store);
+  await activate(manager);
+  const { id } = await post(reporter, { ...report, roundId: 0 });
+  await propose(call, manager, id);
+  const approve = { id, revision: 4, decision: 'approve' };
+  const previous = [events.length, sent.length];
+  const save = store.save;
+  store.save = async (...args) => {
+    first.grantVersion = randomUUID();
+    return save(...args);
+  };
+  await call('decision', reporter, approve, { code: 409 });
+  store.save = save;
+  await call('decision', reporter, approve, { code: 403 });
+  assert.deepEqual([events.length, sent.length], previous);
+  assert.equal((await list(manager))[0].status, 'awaiting');
+  await call('decision', await login('one'), approve);
+  assert.equal(sent.at(-1).kind, 'approved');
+  assert.equal((await list(manager))[0].status, 'done');
+});
+
+test('a concurrent reopening wins over a stale close and expiry cannot start a replacement window', async (t) => {
+  let clock = 2_000_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+  const { manager, reporter, call, post, store, first, events, login, grant } = await followup();
+  await enableRounds(store);
+  await call('rounds', manager, opening);
+  const key = { pk: first.pk, sk: 'BOARD' };
+  const marker = { pk: first.pk, sk: 'PILOT_WINDOW' };
+  const endsAt = seconds() + 30 * 86400;
+  assert.equal((await store.get(marker)).endsAt, endsAt);
+  clock += 300_000;
+  const { id } = await post(reporter, { ...report, roundId: 1 });
+  await call('rounds', manager, { action: 'review', version: 1, id: 1 });
+  await propose(call, manager, id);
+  await call('decision', reporter, { id, revision: 4, decision: 'approve' });
+  const save = store.save;
+  store.save = async (...args) => {
+    store.save = save;
+    await call('update', manager, { ...internal, id, revision: 5, status: 'doing' });
+    return save(...args);
+  };
+  const close = { action: 'close', version: 2, id: 1 };
+  await call('rounds', manager, close, { code: 409 });
+  await call('rounds', manager, close, { code: 409 });
+  const current = await store.get(key);
+  assert.equal(current.rounds.items[0].phase, 'review');
+  assert.equal(current.tickets[0].status, 'doing');
+  assert.equal(current.ttl, endsAt);
+  assert.ok(events.every((e) => e.ttl === endsAt && e.status !== 'closed'));
+  const count = events.length;
+  clock = endsAt * 1000;
+  grant('admin', 'operator').manageLandings = true;
+  const renewed = await login('admin');
+  assert.equal((await call('state', renewed)).rounds.manage, false);
+  await call('rounds', renewed, close, { code: 410 });
+  await store.drop(key);
+  await call('rounds', renewed, opening, { code: 410 });
+  assert.equal(await store.get(key), undefined);
+  assert.equal((await store.get(marker)).endsAt, endsAt);
+  assert.equal(events.length, count);
+});
+
+test('pending reviews reserve room for a maximum-length UTF-8 reply before the board reaches its limit', async () => {
+  const { manager, reporter, call, post, store, first, events } = await followup();
+  await enableRounds(store);
+  const { id } = await post(reporter);
+  await call('update', manager, { ...internal, id, revision: 1, status: 'doing' });
+  await call('update', manager, { ...internal, id, revision: 2, status: 'verify' });
+  const key = { pk: first.pk, sk: 'BOARD' };
+  const verified = { ...(await store.get(key)), padding: '' };
+  const remaining = 330000 - Buffer.byteLength(JSON.stringify(verified));
+  const reserve = (bytes) => store.put({ ...verified, padding: 'x'.repeat(remaining - bytes) });
+  const request = { ...internal, id, revision: 3, status: 'awaiting', summary: proposal };
+  await reserve(1200);
+  await call('update', manager, request, { code: 409 });
+  assert.equal((await store.get(key)).tickets[0].status, 'verify');
+  await reserve(2000);
+  await call('update', manager, request);
+  await post(reporter, report, undefined, 409);
+  const comment = '語'.repeat(500);
+  await call('decision', reporter, { id, revision: 4, decision: 'approve', comment });
+  const committed = await store.get(key);
+  assert.equal(committed.tickets[0].decisions[0].comment, comment);
+  assert.equal(committed.tickets.length, 1);
+  assert.equal(events.length, 5);
+});
