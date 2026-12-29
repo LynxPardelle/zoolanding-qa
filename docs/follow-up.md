@@ -23,7 +23,10 @@ The API validates the bounded baseline JPEG profile from canvas and removes appl
 | New client report | Receipt | New report |
 | Operator asks a question | Request for an answer | — |
 | Client replies | — | Response available |
-| Operator changes status, including closure or reopening | New status | — |
+| Operator changes status, including technical closure or reopening | New status | — |
+| Operator requests approval | Prompt to [review the change](rounds.md) | — |
+| Client approves or requests adjustments | — | Decision and link to the report |
+| Manager changes round phase | — | — |
 | Internal note, assignment, evidence, import or duplicate retry | — | — |
 
 An event message uses only the site, ticket number, event label, public status and a link to the authenticated portal. It contains no image, report text, private correspondence, membership code or sign-in link. If the session has expired, sign in normally. The ticket fragment selects only an already authorized item.

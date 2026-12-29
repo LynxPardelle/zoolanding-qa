@@ -832,7 +832,7 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
       create.append(
         help(
           closed
-            ? 'Terminó la ronda de este sitio. Los accesos ya no se pueden renovar.'
+            ? 'Terminó el plazo de pruebas de este sitio. Los accesos ya no se pueden renovar.'
             : 'Activa el sitio en Configuración para crear o renovar accesos.',
         ),
       );

@@ -80,6 +80,7 @@ const statusLabels = {
   doing: 'En curso',
   blocked: 'Bloqueado',
   verify: 'En pruebas',
+  awaiting: 'Verificado · Pendiente de aprobación',
   done: 'Verificado',
 };
 export function noticeMessage(origin, { email, kind, code, scope, domain, project, id, status }) {
@@ -116,16 +117,20 @@ export function noticeMessage(origin, { email, kind, code, scope, domain, projec
         /^[a-z0-9-]{1,50}$/.test(project) &&
         Object.hasOwn(statusLabels, status),
     );
-    ensure((team ? ['report', 'answer'] : ['receipt', 'ask', 'status']).includes(kind));
+    ensure(
+      (team ? ['report', 'answer', 'approved', 'changes'] : ['receipt', 'ask', 'status']).includes(kind),
+    );
     heading =
       id +
       ' · ' +
       {
         report: 'Nuevo reporte',
         answer: 'El cliente respondió',
+        approved: 'El cliente aprobó el cambio',
+        changes: 'El cliente pidió ajustes',
         ask: 'El equipo necesita tu respuesta',
         receipt: 'Recibimos tu reporte',
-        status: 'Cambio de estado',
+        status: status === 'awaiting' ? 'Revisa y aprueba el cambio o pide ajustes' : 'Cambio de estado',
       }[kind];
     body =
       domain +

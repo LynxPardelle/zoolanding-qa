@@ -9,6 +9,8 @@
     <link rel="stylesheet" href="/admin.css" />
     <link rel="stylesheet" href="/screenshot.css" />
     <link rel="stylesheet" href="/alerts.css" />
+    <link rel="stylesheet" href="/rounds.css" />
+    <link rel="stylesheet" href="/decision.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -115,9 +117,10 @@
         </form>
       </section>
       <div id="alerts" hidden></div>
+      <div id="rounds" hidden></div>
       <section id="report" class="box" hidden>
         <small class="project"></small>
-        <h1>Pedir un cambio</h1>
+        <h1 id="report-heading">Pedir un cambio</h1>
         <div id="receipt" role="status"></div>
         <form id="capture">
           <div class="pair">
@@ -208,6 +211,17 @@
           ></textarea>
         </label>
         <p id="help" class="fine"></p>
+        <label id="public-summary" hidden
+          >Resumen para el cliente
+          <textarea
+            name="summary"
+            rows="3"
+            maxlength="500"
+            required
+            disabled
+            placeholder="Explica qué cambió y cómo comprobarlo. Evita datos privados y enlaces."
+          ></textarea>
+        </label>
         <button>Guardar tarea</button>
       </form>
       <p id="issue" role="alert"></p>
