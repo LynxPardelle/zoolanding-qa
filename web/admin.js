@@ -50,6 +50,14 @@ function invalid(input, text) {
   input.setCustomValidity(text);
   input.reportValidity();
 }
+function validRecipient(value) {
+  const [local, host] = value.trim().split('@');
+  return (
+    local.length <= 64 &&
+    /^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*$/i.test(local) &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host)
+  );
+}
 function form(label, save) {
   const node = el('form');
   node.autocomplete = 'off';
@@ -305,8 +313,9 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
   );
   show(initialMode || previous);
 
-  function tell(text) {
+  function tell(text, reveal = false) {
     feedback.textContent = text;
+    if (reveal) feedback.scrollIntoView({ block: 'nearest' });
   }
   function show(mode, id = ui.selected) {
     ui.mode = mode;
@@ -738,12 +747,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     const confirm = action('Confirmar envío', send, '');
     const editor = form('Invitación por correo', () => {
       if (email.readOnly) return;
-      const [local, host] = email.value.trim().split('@');
-      if (
-        local.length > 64 ||
-        !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*$/i.test(local) ||
-        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host)
-      )
+      if (!validRecipient(email.value))
         return invalid(email, 'Indica una sola dirección de correo válida.');
       email.readOnly = page.disabled = true;
       recipient.wrap.hidden = pageLabel.hidden = true;
@@ -775,6 +779,144 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     panel.append(dialog);
     dialog.showModal();
   }
+  function portalInfo() {
+    const url = new URL('/portal', location.origin).href;
+    const link = el('a', url);
+    Object.assign(link, { href: url, target: '_blank', rel: 'noopener noreferrer' });
+    return group(
+      'ad-link ad-portal',
+      group(
+        'ad-stack',
+        el('h3', 'Portal de clientes'),
+        help(
+          'Comparte este enlace público. Al verificar su correo, cada cliente verá los proyectos vigentes vinculados a esa dirección. Para cambiarla, desvincula el correo anterior.',
+        ),
+        link,
+      ),
+      action('Copiar enlace del portal', () => copy(link, 'Enlace público del portal copiado.')),
+    );
+  }
+  function canLink(row) {
+    return (
+      admin.portal === true &&
+      site.enabled === true &&
+      row.active === true &&
+      row.portalLinked !== true &&
+      Math.min(row.expires, admin.endsAt ?? Infinity) * 1000 > Date.now()
+    );
+  }
+  function portalAccess(row) {
+    const unlink = row.portalLinked === true;
+    if (!unlink && !canLink(row)) return tell('Actualiza la lista y revisa la vigencia del acceso.', true);
+    tell('');
+    const dialog = el('dialog', null, 'ad-invitation ad-portal-access');
+    const title = el('h2', unlink ? 'Desvincular correo' : 'Vincular correo');
+    title.id = 'ad-portal-title';
+    dialog.setAttribute('aria-labelledby', title.id);
+    const cancel = action('Cancelar', () => {
+      editor.reset();
+      dialog.close();
+    });
+    const editor = form(title.textContent, () => {
+      if (!dialog.open || mounted !== ui) return;
+      if (!unlink) {
+        if (!validRecipient(email.value))
+          return invalid(email, 'Indica una sola dirección de correo válida.');
+        if (email.value.trim() !== repeat.value.trim())
+          return invalid(repeat, 'Los correos deben coincidir.');
+      }
+      run(async () => {
+        const body = { action: unlink ? 'unlink' : 'link', id: row.id, version: admin.clientVersion };
+        if (!unlink) body.email = email.value.trim();
+        editor.reset();
+        if (!unlink && !canLink(row)) {
+          dialog.close();
+          return tell('El acceso venció. Actualiza la lista de clientes.', true);
+        }
+        dialog.oncancel = (event) => event.preventDefault();
+        const status = help('Guardando el acceso al portal…');
+        status.setAttribute('role', 'status');
+        dialog.replaceChildren(title, status);
+        try {
+          const result = await api('portal-link', body);
+          if (mounted !== ui) return;
+          if (result.ok !== true) throw new Error();
+          await load();
+          if (!active()) return;
+          mounted.tell(
+            unlink ? 'Correo desvinculado de ' + row.alias + '.' : 'Correo vinculado a ' + row.alias + '.',
+            true,
+          );
+        } catch (error) {
+          if (mounted !== ui) return;
+          dialog.close();
+          // Never display a server error that may contain the recipient.
+          if ([401, 403, 410].includes(error.status)) {
+            throw Object.assign(new Error('Vuelve a iniciar sesión para verificar el acceso.'), {
+              status: error.status,
+            });
+          }
+          const message = {
+            400: 'Revisa los datos del acceso al portal.',
+            409: 'No se pudo cambiar el vínculo. Actualiza la lista. Cada correo admite un solo acceso por proyecto.',
+            429: 'Espera unos minutos antes de cambiar el vínculo.',
+          }[error.status];
+          tell(message || 'Cambio sin confirmar. Actualiza la lista antes de volver a intentarlo.', true);
+        }
+      });
+    });
+    editor.method = 'dialog';
+    let email, repeat;
+    if (unlink) {
+      editor.append(
+        help(
+          'El correo dejará de tener acceso a este historial desde el portal. Los demás proyectos y el código privado se conservan.',
+        ),
+        group('ad-actions', cancel, el('button', 'Confirmar desvinculación', 'ad-danger')),
+      );
+    } else {
+      const options = { type: 'email', maxLength: 254, autocapitalize: 'none', spellcheck: false };
+      const recipient = field('Correo del cliente', '', '', options);
+      const confirmation = field('Repite el correo', '', '', options);
+      email = recipient.input;
+      repeat = confirmation.input;
+      const grant = el('label', null, 'ad-grant');
+      const check = el('input');
+      check.type = 'checkbox';
+      check.required = true;
+      grant.append(
+        check,
+        'Confirmo que este correo puede acceder al historial de ' +
+          row.alias +
+          ', responder y aprobar cambios.',
+      );
+      for (const input of [email, repeat]) {
+        input.addEventListener('input', () => {
+          repeat.setCustomValidity('');
+          check.checked = false;
+        });
+      }
+      editor.append(
+        help(
+          'El acceso vence el ' +
+            date(row.expires) +
+            '. Vincular el correo no envía una invitación ni activa los avisos.',
+        ),
+        recipient.wrap,
+        confirmation.wrap,
+        grant,
+        group('ad-actions', submit('Confirmar vínculo'), cancel),
+      );
+    }
+    dialog.oncancel = () => editor.reset();
+    dialog.onclose = () => {
+      editor.reset();
+      dialog.remove();
+    };
+    dialog.append(group('ad-stack', el('small', site.title + ' · ' + row.alias), title), editor);
+    panel.append(dialog);
+    dialog.showModal();
+  }
   function clients() {
     const alias = field('Alias del cliente', 'alias', '', {
       placeholder: 'cliente-02',
@@ -796,13 +938,14 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
       if (
         row &&
         !window.confirm(
-          actionName === 'renew'
+          (actionName === 'renew'
             ? '¿Generar un código nuevo para ' +
                 row.alias +
                 ' por ' +
                 body.days +
                 ' días? El anterior dejará de funcionar.'
-            : '¿Revocar el acceso de ' + row.alias + '? Su código dejará de funcionar.',
+            : '¿Revocar el acceso de ' + row.alias + '? Su código dejará de funcionar.') +
+            (row.portalLinked === true ? ' También se desvinculará el correo del portal.' : ''),
         )
       )
         return;
@@ -848,11 +991,15 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
       ),
     );
     panel.append(el('h2', 'Clientes de ' + site.title), create);
+    if (admin.portal === true) panel.append(portalInfo());
     if (!admin.clients.length) panel.append(help('Este proyecto aún no tiene accesos de cliente.'));
     for (const row of admin.clients) {
       const expired = row.expires * 1000 <= Date.now();
       const tag = !row.active ? 'Revocado' : expired ? 'Vencido' : 'Activo';
       const buttons = group('ad-actions');
+      const linked = admin.portal === true && row.portalLinked === true;
+      if (linked) buttons.append(action('Desvincular correo', () => portalAccess(row), 'ad-danger'));
+      else if (canLink(row)) buttons.append(action('Vincular correo', () => portalAccess(row), ''));
       if (canInvite(row)) buttons.append(inviteButton(row));
       if (canIssue) buttons.append(action('Renovar', () => change('renew', row)));
       if (row.active) buttons.append(action('Revocar', () => change('revoke', row), 'ad-danger'));
@@ -865,6 +1012,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
               'ad-actions',
               el('strong', row.alias),
               el('span', tag, 'ad-tag' + (tag === 'Activo' ? '' : ' ad-off')),
+              ...(linked ? [el('span', 'Correo vinculado', 'ad-tag')] : []),
             ),
             help((expired ? 'Venció el ' : 'Vence el ') + date(row.expires)),
           ),

@@ -1,3 +1,5 @@
+import { requestPortal, confirmPortal, validLink } from './portal-auth.mjs';
+import { portalContext, portalList, linkPortal, removeBinding } from './portal.mjs';
 import { overview } from './overview.mjs';
 import { preferences, deliver } from './alerts.mjs';
 import { sanitizeShot } from './screenshot.mjs';
@@ -16,8 +18,9 @@ const json = (value, cookie) => ({
   body: JSON.stringify(value),
   ...(cookie ? { cookies: [cookie] } : {}),
 });
-const cookie = (id, seconds) =>
-  sessionName + '=' + id + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=' + seconds;
+const portalCookie = '__Host-qa-portal';
+const cookie = (id, seconds, name = sessionName) =>
+  name + '=' + id + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=' + seconds;
 const conflict = 'La tarea cambió. Actualiza antes de continuar.';
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const versionId = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
@@ -62,12 +65,33 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           };
         return await publicLanding(store, registry, headers, query, cookies);
       }
+      const enabled = testing && registry?.clientPortal === true && registry.invitations === true && !!notify;
+      const portal = path.startsWith('/api/portal') && path !== '/api/portal-link';
+      const portalHome = path === '/api/portal';
+      if (portal) {
+        ensure(enabled && (!headers.origin || headers.origin === origin), denied, 403);
+        const action = new Map([
+          ['/api/portal-state', '/api/state'],
+          ['/api/portal-answer', '/api/answer'],
+          ['/api/portal-decision', '/api/decision'],
+          ['/api/portal-screenshot', '/api/screenshot'],
+        ]).get(path);
+        ensure(
+          action ||
+            portalHome ||
+            ['/api/portal-request', '/api/portal-confirm', '/api/portal-logout'].includes(path),
+          denied,
+          404,
+        );
+        ensure(method === (portalHome || action === '/api/state' ? 'GET' : 'POST'), denied, 405);
+        if (action) path = action;
+      }
       const aggregate = path === '/api/overview';
       if (aggregate) {
         ensure(method === 'GET', denied, 405);
         ensure(testing && registry && (!headers.origin || headers.origin === origin), denied, 403);
       }
-      const read = method === 'GET' && (path === '/api/state' || aggregate);
+      const read = method === 'GET' && (path === '/api/state' || aggregate || portalHome);
       ensure(read || method === 'POST', denied, 405);
       if (!read) {
         ensure(
@@ -82,7 +106,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         ensure(!headers['sec-fetch-site'] || headers['sec-fetch-site'] === 'same-origin', denied, 403);
       }
       const params = new URLSearchParams(query);
-      if (read) ensure(params.size === 1 && params.has('project'));
+      if (read) ensure(portalHome ? !query : params.size === 1 && params.has('project'));
       const followup = registry?.followup === true;
       const largeReport = followup && path === '/api/report';
       const body = read
@@ -90,11 +114,49 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         : parseBody(raw, path === '/api/configure' ? 120000 : largeReport ? 340000 : 12288);
       if (largeReport && !Object.hasOwn(body, 'screenshot'))
         ensure(Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
+      const cookieName = portal ? portalCookie : sessionName;
       const matching = cookies
         .flatMap((row) => row.split(/;\s*/))
-        .filter((v) => v.startsWith(sessionName + '='));
-      const token = matching.length === 1 ? matching[0].slice(sessionName.length + 1) : '';
-      const sessionKey = { pk: 'SESSION#' + hash(token), sk: 'AUTH' };
+        .filter((v) => v.startsWith(cookieName + '='));
+      const token = matching.length === 1 ? matching[0].slice(cookieName.length + 1) : '';
+      const sessionKey = { pk: (portal ? 'PORTALSESSION#' : 'SESSION#') + hash(token), sk: 'AUTH' };
+      let context;
+      if (portal) {
+        if (path === '/api/portal-request')
+          return json(await requestPortal({ store, registry, notify, input: body, source }));
+        const known = /^[a-f0-9]{64}$/.test(token);
+        if (path === '/api/portal-confirm') {
+          const result = await confirmPortal({
+            store,
+            registry,
+            input: body,
+            source,
+            previous: known ? sessionKey : undefined,
+          });
+          return json({ ok: true }, cookie(result.key, result.seconds, portalCookie));
+        }
+        ensure(known, denied, 401);
+        const login = await store.get(sessionKey);
+        ensure(
+          login?.role === 'reporter' &&
+            !login.manager &&
+            Number.isSafeInteger(login.ttl) &&
+            login.ttl > now() &&
+            /^[a-f0-9]{64}$/.test(login.csrf) &&
+            /^PORTAL#[a-f0-9]{64}$/.test(login.address) &&
+            Array.isArray(login.links),
+          denied,
+          401,
+        );
+        if (!read) ensure(headers['x-qa-csrf'] === login.csrf, denied, 403);
+        if (path === '/api/portal-logout') {
+          exact(body, []);
+          await store.drop(sessionKey);
+          return json({ ok: true }, cookie('', 0, portalCookie));
+        }
+        context = await portalContext(store, registry, sessionKey, login);
+        if (portalHome) return json(await portalList(store, registry, context, login));
+      }
       if (path === '/api/open-invite') {
         ensure(registry && registry.invitations === true && send, denied, 403);
         await store.limit('INVITED#IP#' + hash(source), 20);
@@ -192,7 +254,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         return json({ role: member.role, csrf, expires: ttl * 1000 }, cookie(key, ttl - now()));
       }
       ensure(/^[a-f0-9]{64}$/.test(token), denied, 401);
-      const session = await store.get(sessionKey);
+      const session = portal ? context.forProject(project) : await store.get(sessionKey);
       const manager = !!(site && session?.manager === true && session.role === 'operator');
       ensure(
         session &&
@@ -212,6 +274,16 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         operator = role === 'operator';
       const grant = { pk: manager ? rootPk : pk, sk: 'MEMBER#' + sub };
       const member = await store.get(grant);
+      if (portal)
+        ensure(
+          validLink(
+            context.links.find((l) => l.project === project),
+            member,
+            now(),
+          ),
+          denied,
+          403,
+        );
       const permanent = session.permanent === true;
       ensure(
         (permanent
@@ -289,6 +361,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         });
       }
       const isAdminAction = [
+        '/api/portal-link',
         '/api/invite',
         '/api/configure',
         '/api/clients',
@@ -305,6 +378,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           at: new Date().toISOString(),
           ttl: now() + 30 * 86400,
         };
+        if (path === '/api/portal-link') {
+          ensure(enabled, denied, 403);
+          return json(await linkPortal({ input, site, pk, window, registry, store, session, grant, audit }));
+        }
         if (path === '/api/invite') {
           ensure(
             registry.invitations === true && send,
@@ -417,6 +494,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           grant,
           registry,
           roster: changed.roster,
+          portalChange: await removeBinding(store, pk, project, prior),
           member: changed.member,
           prior,
           window,
@@ -468,7 +546,8 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           !!current.rounds ||
           current.tickets.some((t) => t.roundId !== undefined));
       const mine = (t) => current.owners[t.id] === who;
-      const alerts = followup && registry.invitations === true && !!notify && (manager || !operator);
+      const alerts =
+        !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
       if (path === '/api/alerts') {
         ensure(alerts, denied, 403);
@@ -497,9 +576,11 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           denied,
           404,
         );
+        if (portal) await context.recheck(Math.min(current.ttl, member.ttl), grant, project);
         return json({ screenshot: Buffer.from(file.bytes).toString('base64') });
       }
       if (read) {
+        if (portal) await context.recheck(Math.min(current.ttl ?? Infinity, member.ttl), grant, project);
         const tickets = board.list(operator).filter((t) => operator || mine(t));
         if (followup && current.shots)
           for (const t of tickets) if (current.shots.includes(t.id)) t.hasScreenshot = true;
@@ -514,6 +595,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           }
           admin = {
             projects: registry.projects,
+            ...(enabled && { portal: true }),
             ...(registry.invitations === true && send && { invitations: true }),
             ...(permanent && { username: session.username }),
             clients,

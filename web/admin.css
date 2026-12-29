@@ -170,6 +170,23 @@
 #admin .ad-link button:hover {
   background: #fafefb;
 }
+#admin .ad-portal {
+  margin-top: 18px;
+  gap: 16px;
+}
+#admin .ad-portal .ad-stack {
+  flex-basis: 320px;
+  gap: 8px;
+  max-width: 70ch;
+}
+#admin .ad-grant {
+  grid-template-columns: 21px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--ad-tint);
+  cursor: pointer;
+}
 #admin :is(.ad-fields, .ad-control, .ad-create) {
   display: grid;
   gap: 12px;
@@ -218,6 +235,10 @@
 #admin .ad-invitation[open] {
   display: grid;
   gap: 16px;
+}
+#admin .ad-portal-access {
+  height: fit-content;
+  align-content: start;
 }
 #admin .ad-invitation :is(input, select) {
   width: 100%;
@@ -308,7 +329,7 @@
   background: var(--ad-tint);
   border-color: var(--green);
 }
-#admin .ad-options input[type='checkbox'] {
+#admin :is(.ad-options, .ad-grant) input[type='checkbox'] {
   width: 21px;
   height: 21px;
   min-height: 0;

@@ -412,6 +412,7 @@ async function run(fn) {
 function showLogin() {
   q('#login').hidden = false;
   q('#login-mode').hidden = !boardEntry;
+  q('#portal-entry').hidden = !testing || boardEntry;
   q('#identity').hidden = local || (testing && !credentialsMode);
   q('#access').hidden = !testing || credentialsMode;
   q('#login-mode').textContent = credentialsMode ? 'Usar código temporal' : 'Entrar como administrador';

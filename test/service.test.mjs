@@ -8,6 +8,7 @@ import { keys } from '../src/alerts.mjs';
 import { hash } from '../src/validation.mjs';
 import {
   adminTransaction,
+  portalAuthTransaction,
   boardTransaction,
   acceptTransaction,
   preferencesTransaction,
@@ -87,6 +88,24 @@ function fixture(stage = 'development', send, notify) {
       await this.put(options.session);
       if (options.previous) await this.drop(options.previous);
     },
+    async portalAuth(options) {
+      const { TransactItems } = portalAuthTransaction('fixture', options);
+      const saved = rows.get(key(options.proof));
+      assert.ok(saved && saved.attempts === options.proof.attempts);
+      assert.equal(
+        TransactItems[1][options.session ? 'Delete' : 'Update'].ExpressionAttributeValues[':old'],
+        saved.attempts,
+      );
+      if (options.session) {
+        assert.equal(
+          TransactItems[2].ConditionCheck.ExpressionAttributeValues[':v'],
+          options.directory.version,
+        );
+        await this.drop(options.proof);
+        await this.put(options.session);
+        if (options.previous) await this.drop(options.previous);
+      } else saved.attempts = options.attempts;
+    },
     async manage(options) {
       const { session, grant, registry, roster, member, prior, window, event } = options;
       const { TransactItems } = adminTransaction('fixture', options);
@@ -125,7 +144,10 @@ function fixture(stage = 'development', send, notify) {
         membership.role !== session.role ||
         membership.grantVersion !== session.grantVersion ||
         !active ||
-        active.grantVersion !== session.grantVersion ||
+        (session.portal
+          ? active.address !== session.portal.address ||
+            rows.get(key({ pk: active.address, sk: 'ACCESS' }))?.version !== session.portal.version
+          : active.grantVersion !== session.grantVersion) ||
         membership.ttl <= seconds() ||
         active.ttl <= seconds() ||
         (registryVersion !== undefined && rows.get(key(REGISTRY))?.version !== registryVersion) ||
@@ -136,6 +158,19 @@ function fixture(stage = 'development', send, notify) {
         version !== record.version
       ) {
         throw Object.assign(new Error(), { name: 'TransactionCanceledException' });
+      }
+      if (session.portal) {
+        const { TransactItems } = boardTransaction(
+          'fixture',
+          record,
+          session,
+          grant,
+          event,
+          registryVersion,
+          shot,
+        );
+        assert.equal(TransactItems[0].ConditionCheck.ExpressionAttributeValues[':csrf'], active.csrf);
+        assert.equal(TransactItems[2].ConditionCheck.ExpressionAttributeValues[':v'], session.portal.version);
       }
       if (stage === 'testing' && version === 0)
         rows.set(key(windowKey), { ...windowKey, endsAt: record.ttl });
@@ -1668,4 +1703,180 @@ test('overview throttles repeated scans per manager across sessions without bloc
   for (let i = 0; i < 12; i++) await readOverview(call, manager);
   await readOverview(call, second, { code: 429 });
   assert.equal((await call('state', second)).project, project);
+});
+
+async function portalFixture() {
+  const f = await followup();
+  const { api, call, store, manager, sent } = f;
+  const email = 'client@example.test';
+  const home = (user, code = 200, extra = {}) => call('portal', user, {}, { method: 'GET', code, ...extra });
+  const link = (admin, id, version, code = 200, address = email) =>
+    call('portal-link', admin, { action: 'link', id, email: address, version }, { code });
+  const unlink = (admin, id, version) => call('portal-link', admin, { action: 'unlink', id, version });
+  const request = async (address = email, code = 200) =>
+    call('portal-request', null, {}, { raw: JSON.stringify({ email: address }), code });
+  const state = (user, code = 200) =>
+    call('portal-state', user, {}, { method: 'GET', query: 'project=' + user.project, code });
+  const enter = async () => {
+    const { challenge } = await request();
+    assert.equal(sent.at(-1)?.kind, 'portal');
+    const raw = JSON.stringify({ challenge, code: sent.at(-1).code });
+    const response = await api({
+      method: 'POST',
+      path: '/api/portal-confirm',
+      headers: { origin, 'content-type': 'application/json' },
+      raw,
+    });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(JSON.parse(response.body), { ok: true });
+    assert.match(
+      response.cookies[0],
+      /^__Host-qa-portal=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=\d+$/,
+    );
+    const user = { cookie: response.cookies[0].split(';')[0], project };
+    user.csrf = (await home(user)).csrf;
+    await call('portal-confirm', null, {}, { raw, code: 403 });
+    return user;
+  };
+  await home(manager, 403);
+  await request(email, 403);
+  await store.put({ ...(await store.get(REGISTRY)), clientPortal: true, roundsEnabled: true, version: 3 });
+  await home(manager, 401);
+  assert.equal((await call('state', manager)).admin.portal, true);
+  return { ...f, home, link, unlink, state, enter, request, email };
+}
+
+test('portal distinguishes the same ticket number across projects, scopes history, images, answers and approvals', async () => {
+  const { home, link, state, enter, call, email, manager, client, post, events, store, sent, first } =
+    await portalFixture();
+  const a = await call('clients', manager, create);
+  const b = await call('clients', manager, { ...create, alias: 'two', version: 1 });
+  const reporter = await client(a);
+  const one = await post(reporter, { ...report, screenshot: encode(sample()) });
+  const hidden = await post(await client(b), {
+    ...report,
+    expected: 'Otro cliente',
+    screenshot: encode(sample()),
+  });
+  await call('ask', manager, { id: one.id, revision: 1, question: '¿Qué texto prefieres?' });
+  const other = { ...landing, title: 'Segundo sitio', domain: 'second.example.test', id: '', version: 0 };
+  const { project: otherId } = await call('configure', manager, config(other));
+  const second = { ...manager, project: otherId };
+  const c = await call('clients', second, create);
+  const two = await post(await client(c, otherId));
+  assert.equal(two.id, one.id);
+  await propose(call, second, two.id);
+  await link(reporter, a.id, 2, 403);
+  await link(manager, a.id, 2);
+  await link(manager, b.id, 3, 409);
+  await link(second, c.id, 1, 200, 'client@EXAMPLE.TEST');
+  assert.equal(sent.length, 0);
+  const admin = (await call('state', manager)).admin;
+  assert.equal(admin.clients[0].portalLinked, true);
+  assert.ok(
+    !JSON.stringify([events, admin, await store.get({ pk: first.pk, sk: 'ROSTER' })]).includes(email),
+  );
+  const user = await enter();
+  const both = await home(user);
+  assert.deepEqual(
+    both.projects.map((p) => [p.id, p.tickets.length, p.tickets[0].waiting, p.tickets[0].status]),
+    [
+      [project, 1, true, 'blocked'],
+      [otherId, 1, false, 'awaiting'],
+    ],
+  );
+  const read = store.get;
+  store.get = async (k) => {
+    if (k.pk === first.pk && k.sk === 'BOARD') throw Error('Transient read error');
+    return read(k);
+  };
+  const partial = await home(user);
+  assert.equal(partial.partial, true);
+  assert.deepEqual(
+    partial.projects.map((p) => p.id),
+    [otherId],
+  );
+  store.get = read;
+  const alt = { ...user, project: otherId };
+  assert.ok(!JSON.stringify(both).includes('prefieres'));
+  const detail = await state(user);
+  assert.equal(detail.tickets.length, 1);
+  assert.ok(!detail.admin && !detail.alerts && !JSON.stringify(detail).includes('Otro cliente'));
+  assert.ok(!JSON.stringify(await state(alt)).includes(internal.note));
+  assert.ok((await call('portal-screenshot', user, { id: one.id })).screenshot);
+  await call('portal-screenshot', user, { id: hidden.id }, { code: 404 });
+  await call('portal-answer', user, { id: hidden.id, revision: 1, answer: 'Cambio' }, { code: 403 });
+  const answer = { id: one.id, revision: 2, answer: 'Prefiero el corto.' };
+  await call('portal-answer', { ...user, csrf: nonce() }, answer, { code: 403 });
+  await call('portal-answer', user, answer);
+  const approval = { id: two.id, revision: 4, decision: 'approve' };
+  await call('portal-decision', alt, { ...approval, revision: 3 }, { code: 409 });
+  await call('portal-decision', alt, approval);
+  assert.equal((await state(user)).tickets[0].clarifications[0].answer, answer.answer);
+  assert.ok((await home(user)).projects[1].tickets[0].approved);
+  assert.equal((await state(alt)).tickets[0].status, 'done');
+  await call('portal-update', user, {}, { code: 404 });
+  await call('state', user, {}, { code: 401 });
+  await home(user, 403, { headers: { origin: landingOrigin } });
+  await home(user, 400, { query: 'project=' + project });
+  let checked = false;
+  store.get = async (k) => {
+    const row = await read(k);
+    if (k.pk === first.pk && k.sk === 'MEMBER#' + a.id) {
+      if (checked) return { ...row, active: false };
+      checked = true;
+    }
+    return row;
+  };
+  await state(user, 403);
+  checked = false;
+  await call('portal-screenshot', user, { id: one.id }, { code: 403 });
+  checked = false;
+  assert.deepEqual(
+    (await home(user)).projects.map((p) => p.id),
+    [otherId],
+  );
+  store.get = read;
+  await call('portal-logout', user, {}, { raw: '{}' });
+  await home(user, 401);
+  await call('state', manager);
+});
+
+test('portal requires explicit access even for subscribers, fences old sessions and revokes on rotation', async () => {
+  const { request, home, link, unlink, enter, state, call, activate, sent, manager, reporter, store, first } =
+    await portalFixture();
+  await activate(reporter);
+  await request();
+  assert.equal(sent.length, 1);
+  const a = await call('clients', manager, create);
+  await link(manager, a.id, 1);
+  const user = await enter();
+  const { project: otherId } = await call(
+    'configure',
+    manager,
+    config({ ...landing, title: 'Segundo sitio', domain: 'second.example.test', id: '', version: 0 }),
+  );
+  const second = { ...manager, project: otherId };
+  const c = await call('clients', second, create);
+  await link(second, c.id, 1);
+  assert.equal((await home(user)).projects.length, 1);
+  await state({ ...user, project: otherId }, 403);
+  const newer = await enter();
+  assert.equal((await home(newer)).projects.length, 2);
+  await call('configure', manager, config({ ...landing, enabled: false }));
+  assert.deepEqual(
+    (await home(newer)).projects.map((p) => p.id),
+    [otherId],
+  );
+  await state(user, 403);
+  await unlink(manager, a.id, 2);
+  await call('configure', manager, config({ ...landing, enabled: true, version: 2 }));
+  await link(manager, a.id, 3);
+  await state(user, 403);
+  assert.equal((await home(user)).projects.length, 0);
+  await call('clients', manager, { action: 'renew', id: a.id, days: 1, version: 4 });
+  assert.ok(!(await store.get({ pk: first.pk, sk: 'ROSTER' })).clients[0].portalBinding);
+  await call('clients', second, { action: 'revoke', id: c.id, version: 2 });
+  assert.deepEqual((await home(newer)).projects, []);
+  await state({ ...newer, project: otherId }, 403);
 });

@@ -20,8 +20,12 @@ function button(text, click, style) {
 
 function reviewLink(reviewUrl) {
   // The caller resolves the destination against the current project catalogue.
-  if (!URL.canParse(reviewUrl)) return;
-  const url = new URL(reviewUrl);
+  let url;
+  try {
+    url = new URL(reviewUrl);
+  } catch {
+    return;
+  }
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return;
   const link = element('a', 'Revisar en la página ↗');
   link.href = url.href;

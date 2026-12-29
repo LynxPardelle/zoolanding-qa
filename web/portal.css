@@ -1,0 +1,204 @@
+main {
+  max-width: 1100px;
+  overflow-wrap: anywhere;
+}
+#login h1 {
+  font-size: clamp(30px, 4vw, 38px);
+}
+#login p {
+  margin: 0;
+  white-space: normal;
+}
+#login form {
+  gap: 18px;
+}
+#code {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.25em;
+  font-variant-numeric: tabular-nums;
+}
+#retry,
+#workspace > button,
+.report button {
+  width: fit-content;
+}
+#retry {
+  margin: auto;
+}
+#notice:not(:empty) {
+  color: var(--green);
+  font-weight: 650;
+  text-align: center;
+  background: #e0efe8;
+  border-radius: 10px;
+  padding: 10px;
+}
+#notice:empty {
+  display: none;
+}
+[aria-busy='true'] #workspace button {
+  cursor: wait;
+  pointer-events: none;
+}
+.views,
+.projects,
+.actions,
+.capture {
+  display: grid;
+  gap: 12px;
+}
+.views {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 24px 0;
+}
+.views button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 12px 20px;
+  border-radius: 14px;
+  text-align: left;
+}
+.views button[aria-pressed='false'] {
+  background: white;
+  color: var(--green);
+  border: 1px solid var(--edge);
+}
+.views button[aria-pressed='false']:hover {
+  border-color: var(--green);
+}
+.views strong {
+  font-size: 28px;
+  letter-spacing: -0.05em;
+}
+.projects {
+  margin-bottom: 24px;
+}
+.partial {
+  padding: 12px 16px;
+  background: #fff3d5;
+  color: #744511;
+  border-radius: 10px;
+}
+.project,
+.empty,
+.report {
+  background: white;
+  border-radius: 16px;
+  border: 1px solid var(--edge);
+  padding: clamp(16px, 3vw, 28px);
+}
+.project {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+.project > :first-child {
+  flex: 1.5 1 240px;
+  min-width: 0;
+}
+.project h2 {
+  margin: 0 0 4px;
+}
+.project p {
+  margin: 4px 0 0;
+}
+.metrics {
+  flex: 1 1 160px;
+}
+.metrics > * {
+  display: block;
+  width: fit-content;
+  margin-top: 4px;
+}
+.tag {
+  display: inline-block;
+  margin-right: 4px;
+  font-size: 14px;
+  font-weight: 650;
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: #e7f1ed;
+  color: #0a574e;
+}
+.actions {
+  flex: 0 1 200px;
+}
+#workspace > button {
+  margin-bottom: 10px;
+}
+#workspace > h1 {
+  margin-bottom: 8px;
+}
+.pair {
+  margin: 20px 0;
+}
+.report {
+  scroll-margin-top: 12px;
+}
+.report a {
+  color: var(--green);
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-underline-offset: 3px;
+  font-weight: 650;
+}
+.report h2 {
+  margin: 8px 0;
+}
+.report h3 {
+  margin: 18px 0 8px;
+}
+.capture {
+  margin: 12px 0;
+}
+.conversation {
+  border-top: 1px solid var(--edge);
+  margin-top: 16px;
+}
+.conversation strong {
+  display: block;
+  white-space: pre-wrap;
+}
+.conversation p:not([role='alert']) {
+  border-left: 3px solid var(--edge);
+  padding-left: 12px;
+}
+.reply {
+  gap: 6px;
+  margin: 10px 0;
+}
+.reply textarea {
+  resize: vertical;
+}
+@media (max-width: 760px) {
+  #login {
+    margin-top: 24px;
+  }
+  .views {
+    gap: 6px;
+  }
+  .views button {
+    flex-direction: column;
+    justify-content: flex-end;
+    text-align: center;
+    font-size: 14px;
+    padding: 10px 4px;
+    line-height: 1.25;
+  }
+  .views strong {
+    font-size: 24px;
+  }
+  .project {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .report button {
+    width: 100%;
+  }
+}

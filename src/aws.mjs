@@ -13,7 +13,7 @@ import {
   DeleteCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { Refusal, ensure, hash } from './validation.mjs';
+import { Refusal, ensure, hash, denied } from './validation.mjs';
 import { REGISTRY, rootPk } from './landings.mjs';
 import { guardMembership } from './administrator.mjs';
 import { latestKey, openings } from './invitation.mjs';
@@ -123,6 +123,9 @@ export function aws(config) {
       async accept(options) {
         await ddb.send(new TransactWriteCommand(acceptTransaction(TableName, options)));
       },
+      async portalAuth(options) {
+        await ddb.send(new TransactWriteCommand(portalAuthTransaction(TableName, options)));
+      },
       async manage(options) {
         await ddb.send(new TransactWriteCommand(adminTransaction(TableName, options)));
       },
@@ -186,6 +189,33 @@ function accessChecks(TableName, session, member, pk, registryVersion) {
     },
   ];
   items[1].ConditionCheck = guardMembership(items[1].ConditionCheck, session);
+  if (session.portal) {
+    const { address, version, ttl } = session.portal;
+    ensure(
+      session.role === 'reporter' &&
+        !session.manager &&
+        !session.invitation &&
+        ttl > now &&
+        session.grantVersion,
+      denied,
+      403,
+    );
+    items[0] = {
+      ConditionCheck: {
+        TableName,
+        Key: { pk: session.pk, sk: session.sk },
+        ConditionExpression: '#t > :now AND #r = :role AND #a = :address AND #c = :csrf',
+        ExpressionAttributeNames: { '#t': 'ttl', '#r': 'role', '#a': 'address', '#c': 'csrf' },
+        ExpressionAttributeValues: {
+          ':now': now,
+          ':role': 'reporter',
+          ':address': address,
+          ':csrf': session.csrf,
+        },
+      },
+    };
+    items.push(directoryGuard(TableName, address, version, now));
+  }
   if (session.invitation) items.push(invitationGuard(TableName, pk, session));
 
   if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
@@ -267,7 +297,20 @@ function registryGuard(TableName, version) {
 
 export function adminTransaction(
   TableName,
-  { session, grant, registry, nextRegistry, roster, prior, member, window, event, rotate, invitation },
+  {
+    session,
+    grant,
+    registry,
+    nextRegistry,
+    roster,
+    prior,
+    member,
+    window,
+    event,
+    rotate,
+    invitation,
+    portalChange,
+  },
 ) {
   ensure(
     session.manager === true &&
@@ -348,14 +391,16 @@ export function adminTransaction(
     const { Key, ...checks } = registryGuard(TableName, registry.version).ConditionCheck;
     items.push({ Put: { ...checks, Item: nextRegistry } });
   } else {
-    ensure(member.role === 'reporter' && member.webOnly === true && roster.pk === member.pk);
+    if (!member)
+      ensure(event.action === 'portal-unlink' || (event.action === 'portal-link' && portalChange?.link));
+    else ensure(member.role === 'reporter' && member.webOnly === true && roster.pk === member.pk);
     items.push(registryGuard(TableName, registry.version));
     const fresh = { ConditionExpression: 'attribute_not_exists(pk)' };
     items.push({
       Put: {
         TableName,
         Item: roster,
-        ...(roster.version === 1
+        ...(member && roster.version === 1
           ? fresh
           : {
               ConditionExpression: '#v = :v',
@@ -364,6 +409,27 @@ export function adminTransaction(
             }),
       },
     });
+    if (portalChange) {
+      const { key, version, next, pointer, link } = portalChange;
+      const guard = version
+        ? {
+            ConditionExpression: '#v = :v',
+            ExpressionAttributeNames: { '#v': 'version' },
+            ExpressionAttributeValues: { ':v': version },
+          }
+        : fresh;
+      items.push(
+        next ? { Put: { TableName, Item: next, ...guard } } : { Delete: { TableName, Key: key, ...guard } },
+      );
+      if (link) {
+        ensure(!member && event.action === 'portal-link');
+        items.push(
+          { Put: { TableName, Item: pointer, ...fresh } },
+          ...inviteChecks(TableName, roster.pk, link),
+        );
+      } else items.push({ Delete: { TableName, Key: pointer } });
+    }
+    if (!member) return { TransactItems: items };
     items.push({
       Put: {
         TableName,
@@ -517,5 +583,57 @@ export function preferencesTransaction(TableName, { session, grant, pk, window, 
       ConditionExpression: 'attribute_not_exists(pk)',
     },
   });
+  return { TransactItems: items };
+}
+
+function directoryGuard(TableName, address, version, now) {
+  return {
+    ConditionCheck: {
+      TableName,
+      Key: { pk: address, sk: 'ACCESS' },
+      ConditionExpression: '#v=:v AND #t>:now',
+      ExpressionAttributeNames: { '#v': 'version', '#t': 'ttl' },
+      ExpressionAttributeValues: { ':v': version, ':now': now },
+    },
+  };
+}
+
+// A proof can be consumed only once. Both success and failure compare the
+// observed attempt counter, so simultaneous requests cannot reset it.
+export function portalAuthTransaction(TableName, { version, proof, attempts, directory, session, previous }) {
+  const now = seconds();
+  const guard = {
+    TableName,
+    Key: { pk: proof.pk, sk: proof.sk },
+    ConditionExpression: '#v=:v AND #a=:old AND #t>:now',
+    ExpressionAttributeNames: { '#v': 'version', '#a': 'attempts', '#t': 'ttl' },
+    ExpressionAttributeValues: { ':v': proof.version, ':old': proof.attempts, ':now': now },
+  };
+  const items = [registryGuard(TableName, version)];
+  if (session) {
+    ensure(
+      session.role === 'reporter' &&
+        session.ttl > now &&
+        session.address === proof.address &&
+        directory.pk === proof.address &&
+        directory.version === proof.directoryVersion,
+    );
+    items.push({ Delete: guard }, directoryGuard(TableName, proof.address, proof.directoryVersion, now), {
+      Put: { TableName, Item: session, ConditionExpression: 'attribute_not_exists(pk)' },
+    });
+    if (previous) {
+      ensure(/^PORTALSESSION#[a-f0-9]{64}$/.test(previous.pk) && previous.sk === 'AUTH');
+      items.push({ Delete: { TableName, Key: previous } });
+    }
+  } else {
+    ensure(attempts === proof.attempts + 1 && attempts <= 5);
+    items.push({
+      Update: {
+        ...guard,
+        UpdateExpression: 'SET #a=:next',
+        ExpressionAttributeValues: { ...guard.ExpressionAttributeValues, ':next': attempts },
+      },
+    });
+  }
   return { TransactItems: items };
 }
