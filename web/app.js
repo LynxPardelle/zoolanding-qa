@@ -11,6 +11,12 @@ const testing = document.documentElement.dataset.stage === 'testing';
 const overviewEntry = testing && location.pathname === '/projects';
 const boardEntry = testing && (location.pathname === '/board' || overviewEntry);
 const overviewRoot = q('#overview');
+const reportEntry = testing && location.pathname === '/report';
+const fromLanding = reportEntry && ['project', 'page', 'target', 'width'].every((k) => params.has(k));
+// Keep the selected access mode for this page. The fragment is only a routing hint.
+// No identity, session or draft is sent to the landing or persisted in browser storage.
+let accessMode = reportEntry && location.hash === '#portal' ? 'portal' : fromLanding ? 'auto' : 'project';
+const viaPortal = () => accessMode === 'portal';
 let overviewFilters, deadlineTimer;
 if (overviewEntry) {
   document.title = 'Proyectos de QA · ZooBeriah';
@@ -147,7 +153,61 @@ function focusTicket(owner) {
     row?.scrollIntoView({ block: 'start' });
   }
 }
-const channels = new BroadcastChannel('qa-session');
+function openChannel(name) {
+  try {
+    return new BroadcastChannel(name);
+  } catch {
+    // Private browsing and some webviews block cross-tab messages.
+  }
+}
+const channels = openChannel('qa-session');
+const portalChannel = reportEntry && openChannel('qa-portal-session');
+
+function portalLink(ticket) {
+  const link = el('a', ticket ? 'Ver en mis proyectos' : 'Mis proyectos', 'project-home');
+  link.href = '/portal';
+  if (ticket && /^QA-\d{3}$/.test(ticket)) link.hash = new URLSearchParams({ project, ticket });
+  return link;
+}
+
+function selectAccess(mode) {
+  accessMode = mode;
+  // A refresh after walking back from the landing must not switch the report to another account.
+  history.replaceState(null, '', location.pathname + location.search + (viaPortal() ? '#portal' : ''));
+}
+
+function reportAccess(choice, reason) {
+  const panel = q('#report-access');
+  const choose = (mode) =>
+    run(async () => {
+      reset();
+      selectAccess(mode);
+      await load();
+    });
+  const title = el('h1', choice ? 'Elige cómo enviar tu reporte' : 'Vuelve a tu portal');
+  title.tabIndex = -1;
+  const back = portalLink();
+  if (!choice) {
+    back.target = '_blank';
+    back.rel = 'noopener noreferrer';
+  }
+  panel.replaceChildren(
+    el('small', 'Acceso privado'),
+    title,
+    el(
+      'p',
+      choice
+        ? 'Tienes dos accesos abiertos. Elige en qué historial quieres guardar este cambio.'
+        : reason ||
+            'Abre Mis proyectos para comprobar tu acceso. Después vuelve a esta pestaña para continuar con tu selección.',
+    ),
+    back,
+    button('Continuar con mi portal', () => choose('portal')),
+    button('Usar acceso del proyecto', () => choose('project'), 'secondary'),
+  );
+  panel.hidden = false;
+  title.focus();
+}
 const width = Number(params.get('width') || window.innerWidth);
 const pinNames = ['pinX', 'pinY', 'pinWidth', 'pinHeight'];
 const pinSlot = el('div');
@@ -313,6 +373,8 @@ function reset() {
   overviewFilters = undefined;
   overviewRoot.replaceChildren();
   overviewRoot.hidden = true;
+  q('#report-access').replaceChildren();
+  q('#report-access').hidden = true;
   clearAlerts?.();
   clearAlerts = undefined;
   clearRounds?.();
@@ -369,12 +431,18 @@ async function api(path, body, key) {
     redirect: 'error',
     referrerPolicy: 'no-referrer',
   };
+  if (accessMode === 'auto' && path === 'state') opt.headers = { 'x-qa-entry': 'landing' };
   if (body) {
     opt.method = 'POST';
     opt.headers = { 'content-type': 'application/json' };
     if (state) opt.headers['x-qa-csrf'] = state.csrf;
     if (key) opt.headers['idempotency-key'] = key;
-    opt.body = JSON.stringify({ ...body, project });
+    opt.body = JSON.stringify(viaPortal() && path === 'logout' ? {} : { ...body, project });
+  }
+  if (viaPortal()) {
+    if (!['state', 'report', 'answer', 'decision', 'screenshot', 'logout'].includes(path))
+      throw new Error('Invalid portal action');
+    path = 'portal-' + path;
   }
   const response = await fetch('/api/' + path + (body ? '' : '?project=' + encodeURIComponent(project)), opt);
   const data = await response.json().catch(() => ({}));
@@ -410,6 +478,7 @@ async function run(fn) {
   }
 }
 function showLogin() {
+  if (viaPortal()) return reportAccess(false);
   q('#login').hidden = false;
   q('#login-mode').hidden = !boardEntry;
   q('#portal-entry').hidden = !testing || boardEntry;
@@ -449,14 +518,48 @@ async function load() {
       ({ mountOverview } = await import('./overview.js'));
       if (runId !== epoch) return;
       result = await api('overview');
-    } else result = await api('state');
+    } else {
+      result = await api('state');
+      if (runId !== epoch) return;
+      if (accessMode === 'auto') {
+        if (result.portalEntry === true) {
+          if (result.choice) return reportAccess(true);
+          selectAccess('portal');
+          return load();
+        }
+        accessMode = 'project';
+      }
+    }
   } catch (e) {
     if (runId !== epoch) return;
+    if (viaPortal() && [401, 403, 410].includes(e.status)) {
+      reset();
+      return reportAccess(
+        false,
+        e.status === 401
+          ? 'Tu sesión terminó. Abre Mis proyectos e inicia sesión. Después vuelve a esta pestaña para continuar.'
+          : 'Este proyecto ya no está disponible con tu acceso al portal. Consulta al equipo o revisa tus demás proyectos.',
+      );
+    }
     if (e.status === 401 || e.status === 403) {
       reset();
       showLogin();
       if (e.status === 403) message(e);
       return;
+    }
+    if ((viaPortal() || accessMode === 'auto') && !state) {
+      q('#report-access').replaceChildren(
+        button(
+          'Volver a intentar',
+          () =>
+            run(async () => {
+              reset();
+              await load();
+            }),
+          'secondary',
+        ),
+      );
+      q('#report-access').hidden = false;
     }
     if (overviewEntry) {
       overviewRoot.replaceChildren(button('Volver a intentar', () => run(load), 'secondary'));
@@ -491,7 +594,8 @@ async function load() {
       run(async () => {
         await api('logout', {});
         reset();
-        channels.postMessage('refresh');
+        if (viaPortal()) portalChannel?.postMessage('change');
+        else channels?.postMessage('refresh');
         showLogin();
       }),
     ),
@@ -511,6 +615,7 @@ async function load() {
       );
     return;
   }
+  if (viaPortal()) q('#controls').prepend(portalLink());
   if (testing && state.admin) {
     const all = el('a', 'Todos los proyectos', 'project-home');
     all.href = '/projects?project=' + encodeURIComponent(project);
@@ -745,6 +850,10 @@ capture.onsubmit = (e) => {
         capture.elements.expected.value = capture.elements.actual.value = '';
         if (!inFilter(input)) filterRound = '';
         q('#receipt').textContent = receipt.id + ' · Reporte recibido';
+        if (viaPortal()) {
+          q('#receipt').append(portalLink(receipt.id));
+          portalChannel?.postMessage('reported');
+        }
         await load();
         window.scrollTo(0, 0);
       }),
@@ -914,7 +1023,7 @@ function login(input, endpoint = 'login') {
   return run(async () => {
     await api(endpoint, input);
     reset();
-    channels.postMessage('refresh');
+    channels?.postMessage('refresh');
     await load();
   });
 }
@@ -963,7 +1072,7 @@ passwordForm.onsubmit = (e) => {
     reset();
     credentialsMode = true;
     showLogin();
-    channels.postMessage('refresh');
+    channels?.postMessage('refresh');
     q('#alert').textContent = 'Contraseña actualizada. Inicia sesión con tu nueva contraseña.';
     q('#identity input').focus();
   });
@@ -996,7 +1105,16 @@ function init() {
   }
   run(load);
 }
-channels.onmessage = init;
+if (channels)
+  channels.onmessage = () => {
+    if (!viaPortal()) init();
+  };
+if (portalChannel)
+  portalChannel.onmessage = ({ data }) => {
+    if (data !== 'change' || !viaPortal()) return;
+    reset();
+    reportAccess(false, 'Cambió la sesión del portal. Comprueba tu acceso antes de continuar.');
+  };
 // Email apps can reuse an existing tab. A fragment-only navigation does
 // not rerun init. Refresh the authorized list before locating the ticket.
 window.addEventListener('hashchange', () => {

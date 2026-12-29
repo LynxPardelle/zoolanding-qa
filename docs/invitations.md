@@ -8,6 +8,8 @@
 
 ## Reviewer
 
+Clients already signed in to the [client portal](client-portal.md) can also start a report there, point to a change in the same browser and return to the form with their portal session. A separate invitation is optional for those clients.
+
 Open the original email in a trusted browser on the device to review and press **Entrar a la revisión**. Stay in that browser for the landing and the report. Entry replaces the current QA session in that browser. An email preview or ordinary GET does not use an entry. Anyone with the full link can use it. Never forward it, paste it into tickets, share screenshots of it or open it on a shared device. If a mail gateway removes the fragment, request another invitation or use the separate code.
 
 Use **Solicitar cambio** and **Señalar en la página**. Scroll to a visible control or area and tap once. Check the selected position and open the report. Describe the desired change and confirm. The list of controls and whole-page feedback are also available. Changing the page or target discards the point. Use only synthetic, non-personal review content.

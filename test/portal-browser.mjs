@@ -78,6 +78,9 @@ async function exercise(width) {
     { id: 'luna', title: 'Taller Luna', tickets: [approval, previous] },
     { id: 'sea', title: 'Casa Mar', tickets: [] },
   ].map((p) => ({ ...p, expires, domain: p.id + '.example.test', round }));
+  projects[1].round = { ...round, phase: 'open' };
+  projects[2].round = null;
+  let siteOrigin = landing;
   let authenticated = false,
     revoked = false,
     partial = true,
@@ -87,6 +90,11 @@ async function exercise(width) {
     reads = 0,
     requests = 0,
     shots = 0;
+  const landings = [];
+  await page.context().route(landing + '/**', async (route) => {
+    landings.push({ url: route.request().url(), referrer: route.request().headers().referer });
+    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Draft</title>' });
+  });
   await page.route(/^https?:/, async (route) => {
     try {
       const req = route.request(),
@@ -178,9 +186,10 @@ async function exercise(width) {
               path: '/inicio',
               targets: [{ id: 'contact', label: 'Contacto' }],
             },
+            { id: 'contactPage', title: 'Contacto', path: '/contacto', targets: [] },
           ],
-          reviewSite: { origin: landing, domain: p.domain },
-          rounds: { items: [round] },
+          reviewSite: { origin: siteOrigin, domain: p.domain },
+          rounds: { items: p.round ? [p.round] : [] },
         });
       }
       if (path === '/api/portal-screenshot') {
@@ -237,6 +246,19 @@ async function exercise(width) {
       b.click();
     });
   const see = (text) => page.getByText(text, { exact: true }).waitFor();
+  const launch = (id) =>
+    page
+      .locator('article.project[aria-labelledby="name-' + id + '"]')
+      .getByRole('button', { name: 'Nuevo reporte' });
+  const direct = page.getByRole('link', { name: 'Escribir reporte', exact: true });
+  const visual = page.getByRole('link', { name: 'Señalar en la página', exact: true });
+  const broadcast = () =>
+    page.evaluate(() => {
+      if (!window.BroadcastChannel) return;
+      const sender = new BroadcastChannel('qa-portal-session');
+      sender.postMessage('reported');
+      sender.close();
+    });
   const fits = async () => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     assert.equal(page.url(), origin + '/portal');
@@ -259,7 +281,7 @@ async function exercise(width) {
     await see('Mis proyectos');
   };
   try {
-    await page.goto(origin + '/portal');
+    await page.goto(origin + '/portal#project=amber&ticket=QA-001');
     await see('Seguimiento de proyectos');
     await fits();
     await login(true);
@@ -273,6 +295,57 @@ async function exercise(width) {
     assert.equal(await page.locator('.partial').count(), 0);
     await see('Sin reportes');
     await fits();
+    assert.equal(reads, 0);
+    assert.equal(await launch('amber').count(), 0);
+    await page.getByText(/En revisión\. Podrás reportar/).waitFor();
+    await launch('luna').click();
+    await visual.waitFor();
+    assert.equal(
+      await visual.getAttribute('href'),
+      landing + '/inicio?draftDomain=luna.example.test&qa=send',
+    );
+    assert.equal(await visual.getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(await visual.getAttribute('target'), '_blank');
+    assert.equal(await visual.getAttribute('referrerpolicy'), 'no-referrer');
+    await page.selectOption('#page-choice', 'contactPage');
+    await broadcast();
+    await fits();
+    assert.equal(await page.inputValue('#page-choice'), 'contactPage');
+    assert.equal(
+      await direct.getAttribute('href'),
+      origin + '/report?project=luna&page=contactPage&target=page&width=' + width + '#portal',
+    );
+    assert.equal(await direct.getAttribute('target'), null);
+    const popup = page.waitForEvent('popup');
+    await visual.click();
+    const site = await popup;
+    await site.waitForLoadState();
+    assert.deepEqual(landings, [
+      { url: landing + '/contacto?draftDomain=luna.example.test&qa=send', referrer: undefined },
+    ]);
+    assert.equal(await site.evaluate(() => window.opener === null), true);
+    await site.close();
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    await launch('sea').click();
+    await visual.waitFor();
+    assert.equal(
+      await direct.getAttribute('href'),
+      origin + '/report?project=sea&page=home&target=page&width=' + width + '#portal',
+    );
+    await click('Cancelar');
+    projects[2].round = { ...round, phase: 'closed' };
+    await launch('sea').click();
+    await page
+      .locator('#notice')
+      .getByText(/Ronda cerrada/)
+      .waitFor();
+    assert.equal(await launch('sea').count(), 0);
+    assert.equal(await page.locator('dialog').count(), 0);
+    projects[2].round = null;
+    if (width !== 320) await broadcast();
+    else await click('Actualizar');
+    await launch('sea').waitFor();
+    const initialReads = reads;
     await click('Por responder 1');
     await click('Responder QA-001');
     await see('¿Qué título prefieres?');
@@ -289,12 +362,13 @@ async function exercise(width) {
     );
     const input = page.getByLabel('Tu respuesta');
     await input.fill('Bienvenida');
+    await broadcast();
     await page.selectOption('#project-choice', 'luna');
     await click('Actualizar');
     await click('← Mis proyectos');
     assert.equal(await page.inputValue('#project-choice'), 'amber');
     assert.equal(await input.inputValue(), 'Bienvenida');
-    assert.equal(reads, 1);
+    assert.equal(reads, initialReads + 1);
     await twice('Enviar respuesta');
     await page.getByText(/Copia tu respuesta/).waitFor();
     assert.equal(writes, 1);
@@ -336,6 +410,16 @@ async function exercise(width) {
     assert.equal(await page.locator('.report a').count(), 0);
     await page.selectOption('#project-choice', 'sea');
     await see('Aún no tienes reportes en este proyecto.');
+    siteOrigin = 'https://review.example.test/untrusted';
+    await click('Nuevo reporte');
+    await direct.waitFor();
+    assert.equal(await visual.count(), 0);
+    await click('Cancelar');
+    siteOrigin = landing;
+    await click('Nuevo reporte');
+    await visual.waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'detached' });
     await fits();
     await page.selectOption('#project-choice', 'amber');
     await see('Cambia el título');
@@ -347,6 +431,26 @@ async function exercise(width) {
     await click('Proyectos 2');
     await see('Taller Luna');
     assert.equal(await page.getByText('Estudio Ámbar').count(), 0);
+    const before = reads;
+    for (const fragment of [
+      'project=amber&ticket=QA-001',
+      'project=luna&ticket=QA-003',
+      'project=luna&ticket=QA-001&ticket=QA-002',
+    ]) {
+      await page.goto(origin + '/portal#' + fragment);
+      await page.waitForURL(origin + '/portal');
+      await btn('Proyectos 2').waitFor();
+      assert.equal(await page.locator('.report').count(), 0);
+    }
+    assert.equal(reads, before);
+    // A return from the standalone form loads a new document with an active portal session.
+    await page.goto('about:blank');
+    await page.goto(origin + '/portal#project=luna&ticket=QA-001');
+    await see('Botón de contacto');
+    assert.equal(await page.inputValue('#ticket-choice'), 'QA-001');
+    assert.equal(await page.inputValue('#project-choice'), 'luna');
+    await fits();
+    await click('← Mis proyectos');
     await btn('Ver reportes').first().click();
     await see('Sin destino vigente');
     await click('Salir');

@@ -997,16 +997,13 @@ test('pausing a landing blocks use, session replacement deletes previous login, 
   await call('state', invited, {}, { code: 403 });
 });
 
-async function followup() {
+async function followup(send = async () => {}) {
   const sent = [];
-  const f = await administration(
-    async () => {},
-    async (input) => {
-      if (f.fail) throw Error();
-      noticeMessage('https://qa-test.example.test', input);
-      sent.push(input);
-    },
-  );
+  const f = await administration(send, async (input) => {
+    if (f.fail) throw Error();
+    noticeMessage('https://qa-test.example.test', input);
+    sent.push(input);
+  });
   const { store, login, call, manager } = f;
   const reporter = await login('one');
   const edit = (user, action, input = {}, code = 200) => call('alerts', user, { action, ...input }, { code });
@@ -1705,8 +1702,8 @@ test('overview throttles repeated scans per manager across sessions without bloc
   assert.equal((await call('state', second)).project, project);
 });
 
-async function portalFixture() {
-  const f = await followup();
+async function portalFixture(send) {
+  const f = await followup(send);
   const { api, call, store, manager, sent } = f;
   const email = 'client@example.test';
   const home = (user, code = 200, extra = {}) => call('portal', user, {}, { method: 'GET', code, ...extra });
@@ -1879,4 +1876,237 @@ test('portal requires explicit access even for subscribers, fences old sessions 
   await call('clients', second, { action: 'revoke', id: c.id, version: 2 });
   assert.deepEqual((await home(newer)).projects, []);
   await state({ ...newer, project: otherId }, 403);
+});
+
+const landingEntry = { 'x-qa-entry': 'landing' };
+
+function submitPortal(call, user, data = report, key = randomUUID(), code = 200, headers = {}) {
+  return call('portal-report', user, data, { headers: { 'idempotency-key': key, ...headers }, code });
+}
+
+test('landing entry exposes only a choice and never switches the reporting identity', async () => {
+  const { manager, reporter, call, client, link, enter, state, list, post, store } = await portalFixture();
+  const access = await call('clients', manager, create);
+  const owner = await client(access);
+  await link(manager, access.id, 1);
+  const portal = await enter();
+  const both = { ...portal, cookie: reporter.cookie + '; ' + portal.cookie };
+  const entry = (user, options = {}) => call('state', user, {}, { headers: landingEntry, ...options });
+  const direct = { portalEntry: true, choice: false };
+  assert.deepEqual(await entry(portal), direct);
+  assert.deepEqual(await entry(portal, { cookies: [portal.cookie, manager.cookie] }), direct);
+  assert.deepEqual(await entry(both), { portalEntry: true, choice: true });
+  assert.deepEqual(await entry(reporter), await call('state', reporter));
+  await entry(portal, { code: 403, headers: { ...landingEntry, 'sec-fetch-site': 'cross-site' } });
+  await entry(portal, { code: 403, headers: { ...landingEntry, origin: landingOrigin } });
+  await entry(portal, { code: 400, query: 'project=' + project + '&project=' + project });
+  await call('state', portal, {}, { code: 401 });
+  await post(portal, report, undefined, 401);
+  await submitPortal(call, reporter, report, undefined, 401);
+  await submitPortal(call, { ...both, cookie: both.cookie + '; ' + portal.cookie }, report, undefined, 401);
+  await submitPortal(call, { ...both, csrf: reporter.csrf }, report, undefined, 403);
+  await submitPortal(call, both, report, undefined, 403, { origin: landingOrigin });
+  await submitPortal(call, both, report, undefined, 403, { 'x-qa-csrf': undefined });
+  await submitPortal(call, both, report, 'invalid', 400);
+  await call('portal-report', both, report, { code: 400 });
+  assert.deepEqual(await list(manager), []);
+  const key = randomUUID();
+  const first = await submitPortal(call, both, report, key);
+  const second = await post({ ...both, csrf: reporter.csrf }, { ...report, expected: 'Otro acceso.' }, key);
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual((await state(both)).tickets, await list(owner));
+  assert.deepEqual(
+    (await list(owner)).map((t) => t.id),
+    [first.id],
+  );
+  assert.deepEqual(
+    (await list(both)).map((t) => t.id),
+    [second.id],
+  );
+  await call('logout', reporter);
+  assert.deepEqual(await entry(both), direct);
+  assert.equal((await state(both)).tickets.length, 1);
+  await call('portal-logout', portal, {}, { raw: '{}' });
+  await submitPortal(
+    call,
+    { ...portal, cookie: owner.cookie + '; ' + portal.cookie },
+    report,
+    undefined,
+    401,
+  );
+  assert.equal((await list(owner)).length, 1);
+  const registry = await store.get(REGISTRY);
+  await store.put({ ...registry, clientPortal: false, version: registry.version + 1 });
+  await submitPortal(call, portal, report, undefined, 403);
+  assert.deepEqual(
+    await entry(owner, { cookies: [portal.cookie, owner.cookie] }),
+    await call('state', owner),
+  );
+  const dev = fixture();
+  const user = await dev.login('one');
+  assert.deepEqual(
+    await dev.call('state', user, {}, { headers: landingEntry, cookies: [user.cookie, portal.cookie] }),
+    await dev.call('state', user),
+  );
+});
+
+test('landing entry preserves the choice of a valid project invitation, even for the same alias', async () => {
+  let entry;
+  const { manager, call, client, link, enter, api, email } = await portalFixture(async ({ url }) => {
+    entry = new URL(url).hash.slice(1);
+  });
+  const access = await call('clients', manager, create);
+  const owner = await client(access);
+  await link(manager, access.id, 1);
+  const portal = await enter();
+  const choice = async (cookie, expected) => {
+    const result = await call(
+      'state',
+      portal,
+      {},
+      {
+        headers: landingEntry,
+        cookies: [portal.cookie, cookie],
+      },
+    );
+    assert.deepEqual(result, { portalEntry: true, choice: expected });
+  };
+  const invite = () => call('invite', manager, { page: 'home', version: 2, id: access.id, email });
+  const redeem = async () => {
+    const response = await api({
+      method: 'POST',
+      path: '/api/open-invite',
+      raw: JSON.stringify({ entry }),
+      cookies: [portal.cookie],
+      headers: { origin, 'content-type': 'application/json' },
+      source: 'local',
+    });
+    assert.equal(response.statusCode, 200);
+    return response.cookies[0].split(';')[0];
+  };
+  await choice(owner.cookie, true);
+  await invite();
+  const first = await redeem();
+  await choice(first, true);
+  await invite();
+  await choice(first, false);
+  await choice(owner.cookie, true);
+  const current = await redeem();
+  await choice(current, true);
+  await call('clients', manager, { action: 'revoke', id: access.id, version: 2 });
+  await choice(current, false);
+  await choice(owner.cookie, false);
+  await submitPortal(call, portal, report, undefined, 403);
+});
+
+test('portal intake keeps point, screenshot and receipts scoped across projects and retries', async () => {
+  const { manager, reporter, call, client, link, enter, state, list, post, activate, sent, events, home } =
+    await portalFixture();
+  const access = await call('clients', manager, create);
+  const owner = await client(access);
+  await link(manager, access.id, 1);
+  const other = { ...landing, title: 'Segundo sitio', domain: 'second.example.test', id: '', version: 0 };
+  const { project: otherId } = await call('configure', manager, config(other));
+  const second = { ...manager, project: otherId };
+  const another = await call('clients', second, create);
+  await link(second, another.id, 1);
+  const third = await call('configure', manager, config({ ...other, domain: 'third.example.test' }));
+  await activate(owner);
+  await activate(manager);
+  const user = await enter();
+  const alt = { ...user, project: otherId };
+  const standalone = await client(another, otherId);
+  assert.deepEqual(
+    await call('state', user, {}, { headers: landingEntry, cookies: [user.cookie, standalone.cookie] }),
+    { portalEntry: true, choice: false },
+  );
+  const key = randomUUID();
+  const pin = { pinX: 5050, pinY: 7180, pinWidth: 320, pinHeight: 92 };
+  // Six bits per 8-by-8 unit in this synthetic JPEG, beyond the normal 12 KiB JSON limit.
+  const screenshot = encode(sample({ width: 960, height: 960, entropy: Buffer.alloc((120 * 120 * 6) / 8) }));
+  const data = { ...report, ...pin, screenshot };
+  await submitPortal(call, { ...user, project: third.project }, data, key, 403);
+  await submitPortal(call, user, { ...report, target: 'unknown' }, key, 400);
+  await submitPortal(call, user, { ...report, page: 'intake', target: 'confirmed' }, key, 403);
+  await submitPortal(call, user, { ...report, owner: 'other' }, key, 400);
+  await submitPortal(call, user, { ...report, pinX: 42 }, key, 400);
+  await submitPortal(call, user, { ...data, pinY: 10001 }, key, 400);
+  await submitPortal(call, user, { ...report, screenshot: 'invalid' }, key, 400);
+  const receipt = await submitPortal(call, user, data, key);
+  assert.deepEqual(receipt, { id: 'QA-001', status: 'new' });
+  assert.deepEqual(await submitPortal(call, user, data, key), receipt);
+  assert.deepEqual(await post(owner, data, key), receipt);
+  await submitPortal(call, user, { ...data, pinX: 20 }, key, 409);
+  const otherData = { ...report, page: 'contact', target: 'page', expected: 'Revisar el formulario.' };
+  assert.deepEqual(await submitPortal(call, alt, otherData, key), receipt);
+  assert.equal(events.filter((event) => event.action === 'report').length, 2);
+  assert.deepEqual(
+    sent
+      .filter((m) => m.id)
+      .map((m) => [m.kind, m.scope, m.project])
+      .sort(),
+    [
+      ['receipt', 'client', project],
+      ['report', 'team', project],
+    ],
+  );
+  const summary = await home(user);
+  assert.deepEqual(
+    summary.projects.map((p) => p.tickets.length),
+    [1, 1],
+  );
+  assert.ok(!JSON.stringify(summary).includes(report.expected));
+  const [ticket] = (await state(user)).tickets;
+  for (const [field, value] of Object.entries({ ...report, ...pin, hasScreenshot: true }))
+    assert.equal(ticket[field], value);
+  assert.equal((await state(alt)).tickets[0].expected, otherData.expected);
+  assert.equal((await list(manager))[0].clientAlias, create.alias.toLowerCase());
+  assert.deepEqual(await list(reporter), []);
+  const image = await call('portal-screenshot', user, { id: receipt.id });
+  assert.ok(image.screenshot === screenshot);
+  await call('portal-screenshot', alt, { id: receipt.id }, { code: 404 });
+  await call('screenshot', reporter, { id: receipt.id }, { code: 404 });
+  await call('ask', manager, { id: receipt.id, revision: 1, question: '¿Qué título prefieres?' });
+  assert.ok((await home(user)).projects.find((p) => p.id === project).tickets[0].waiting);
+  await call('portal-answer', user, { id: receipt.id, revision: 2, answer: 'El título más breve.' });
+  assert.equal((await list(manager))[0].clarifications[0].answer, 'El título más breve.');
+});
+
+test('portal intake honors the current round and fences loss of access through the write', async () => {
+  const { manager, call, link, enter, list, store, unlink, state } = await portalFixture();
+  const access = await call('clients', manager, create);
+  await link(manager, access.id, 1);
+  const user = await enter();
+  const data = { ...report, roundId: 1 };
+  const key = randomUUID();
+  await call('rounds', manager, opening);
+  await submitPortal(call, user, { ...report, roundId: 0 }, key, 409);
+  const receipt = await submitPortal(call, user, data, key);
+  const { id } = receipt;
+  assert.equal((await state(user)).tickets[0].roundId, 1);
+  await call('rounds', manager, { action: 'review', id: 1, version: 1 });
+  await submitPortal(call, user, data, undefined, 409);
+  assert.deepEqual(await submitPortal(call, user, data, key), receipt);
+  await propose(call, manager, id);
+  await call('portal-decision', user, { id, revision: 4, decision: 'approve' });
+  await call('rounds', manager, { action: 'close', id: 1, version: 2 });
+  await submitPortal(call, user, data, undefined, 409);
+  await call('rounds', manager, { ...opening, version: 3, name: 'Segunda ronda' });
+  const next = { ...report, roundId: 2 };
+  await submitPortal(call, user, data, undefined, 409);
+  const save = store.save;
+  store.save = async (...args) => {
+    await unlink(manager, access.id, 2);
+    return save.apply(store, args);
+  };
+  await submitPortal(call, user, next, undefined, 409);
+  store.save = save;
+  await submitPortal(call, user, next, undefined, 403);
+  await submitPortal(call, user, data, key, 403);
+  await link(manager, access.id, 3);
+  await submitPortal(call, user, next, undefined, 403);
+  const fresh = await enter();
+  await call('clients', manager, { action: 'revoke', id: access.id, version: 4 });
+  await submitPortal(call, fresh, next, undefined, 403);
+  assert.equal((await list(manager)).length, 1);
 });
