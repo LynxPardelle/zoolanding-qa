@@ -258,7 +258,7 @@ export function clearAdmin() {
   mounted = undefined;
 }
 
-export function mountAdmin({ root, admin, project, run, api, load }) {
+export function mountAdmin({ root, admin, project, run, api, load, initialMode }) {
   const site = admin?.projects.find((row) => row.id === project);
   if (!root || !site) {
     clearAdmin();
@@ -303,7 +303,7 @@ export function mountAdmin({ root, admin, project, run, api, load }) {
     feedback,
     panel,
   );
-  show(previous);
+  show(initialMode || previous);
 
   function tell(text) {
     feedback.textContent = text;
