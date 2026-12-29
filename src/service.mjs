@@ -45,6 +45,31 @@ function authorized(member, stage) {
   );
 }
 
+// This is a routing hint only. The selected access path still authenticates
+// and rechecks the grant, project window and invitation on the actual request.
+async function hasProjectAccess(store, session, site, pk) {
+  if (
+    !site.enabled ||
+    session?.role !== 'reporter' ||
+    session.project !== site.id ||
+    !Number.isSafeInteger(session.ttl) ||
+    session.ttl <= now()
+  )
+    return false;
+  const [member, window, latest] = await Promise.all([
+    store.get({ pk, sk: 'MEMBER#' + session.sub }),
+    store.get({ pk, sk: 'PILOT_WINDOW' }),
+    session.invitation && store.get(latestKey(pk, session.sub)),
+  ]);
+  return (
+    authorized(member, 'testing') &&
+    member.role === 'reporter' &&
+    member.grantVersion === session.grantVersion &&
+    (!window || window.endsAt > now()) &&
+    (!session.invitation || (latest?.entry === session.invitation && latest.ttl > now()))
+  );
+}
+
 export function createService({ store, auth, origin, stage, send, notify, discovery = discover }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
     let landingHeaders;
@@ -72,6 +97,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         ensure(enabled && (!headers.origin || headers.origin === origin), denied, 403);
         const action = new Map([
           ['/api/portal-state', '/api/state'],
+          ['/api/portal-report', '/api/report'],
           ['/api/portal-answer', '/api/answer'],
           ['/api/portal-decision', '/api/decision'],
           ['/api/portal-screenshot', '/api/screenshot'],
@@ -115,9 +141,8 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       if (largeReport && !Object.hasOwn(body, 'screenshot'))
         ensure(Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
       const cookieName = portal ? portalCookie : sessionName;
-      const matching = cookies
-        .flatMap((row) => row.split(/;\s*/))
-        .filter((v) => v.startsWith(cookieName + '='));
+      const parts = cookies.flatMap((row) => row.split(/;\s*/));
+      const matching = parts.filter((v) => v.startsWith(cookieName + '='));
       const token = matching.length === 1 ? matching[0].slice(cookieName.length + 1) : '';
       const sessionKey = { pk: (portal ? 'PORTALSESSION#' : 'SESSION#') + hash(token), sk: 'AUTH' };
       let context;
@@ -174,6 +199,23 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       ensure(cat, denied, 403);
       const { pk, pages } = cat;
 
+      // The landing can only supply public catalog hints. On the private QA origin
+      // choose an identity before reading a board. The hint never exchanges sessions.
+      if (
+        enabled &&
+        !portal &&
+        path === '/api/state' &&
+        read &&
+        headers['x-qa-entry'] === 'landing' &&
+        parts.some((v) => v.startsWith(portalCookie + '='))
+      ) {
+        ensure(!headers.origin || headers.origin === origin, denied, 403);
+        const other = /^[a-f0-9]{64}$/.test(token) ? await store.get(sessionKey) : null;
+        return json({
+          portalEntry: true,
+          choice: await hasProjectAccess(store, other, site, pk),
+        });
+      }
       const rosterKey = { pk, sk: 'ROSTER' };
       const personal = path === '/api/administrator';
       if (path === '/api/login' || personal) {
@@ -674,6 +716,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         );
         const seen = current.receipts[key];
         if (seen) {
+          if (portal) await context.recheck(Math.min(current.ttl ?? Infinity, member.ttl), grant, project);
           ensure(seen.digest === digest, conflict, 409);
           return json({ id: seen.id, status: 'new' });
         }

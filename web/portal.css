@@ -125,10 +125,65 @@ main {
   color: #0a574e;
 }
 .actions {
-  flex: 0 1 200px;
+  flex: 0 1 210px;
 }
-#workspace > button {
+.project-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 10px;
+}
+.project-tools button {
+  width: fit-content;
+}
+.intake-hint {
+  max-width: 340px;
+  margin: 0;
+}
+.report-start {
+  width: min(480px, 94vw);
+  margin: auto;
+  height: fit-content;
+  max-height: 94dvh;
+  border-radius: 16px;
+  padding: clamp(16px, 4vw, 28px);
+}
+.report-start h2 {
+  margin: 6px 0;
+}
+.report-start label {
+  margin: 20px 0;
+}
+.report-paths a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 10px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: 650;
+  background: var(--green);
+  color: white;
+  text-align: center;
+}
+.report-paths a:first-child::after {
+  content: '↗';
+  margin-left: 8px;
+}
+.report-paths .write-report {
+  background: white;
+  border: 1px solid var(--green);
+  color: var(--green);
+}
+.report-paths a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.report-paths p {
+  margin: 6px 0 18px;
 }
 #workspace > h1 {
   margin-bottom: 8px;
@@ -197,6 +252,9 @@ main {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+  }
+  .intake-hint {
+    max-width: none;
   }
   .report button {
     width: 100%;
