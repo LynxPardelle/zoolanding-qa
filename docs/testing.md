@@ -8,7 +8,7 @@ Promote the QA implementation with pull requests through development then testin
 
 ## Private accounts
 
-Use [browser administration](administration.md) for site enrollment and client access, including renewal, pause and revocation. Use the permanent administrator recovery procedure there for named accounts. Temporary operator provisioning remains separate. Neither client administration nor code entry needs Windows. Renewing an existing alias retains its history. Older codes in a local vault become invalid when a client is renewed online.
+Use the [manager overview](overview.md) to search projects and review pending work. Use [browser administration](administration.md) for site enrollment and client access, including renewal, pause and revocation. Use the permanent administrator recovery procedure there for named accounts. Temporary operator provisioning remains separate. Neither client administration nor code entry needs Windows. Renewing an existing alias retains its history. Older codes in a local vault become invalid when a client is renewed online.
 
 ## Legacy local provisioning
 

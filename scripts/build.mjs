@@ -19,6 +19,10 @@ const { handler } = await import('../.bundle/index.cjs');
 if (typeof handler !== 'function') throw Error('Invalid Lambda bundle');
 for (const file of [
   'web/app.js',
+  'web/overview.js',
+  'web/overview.css',
+  'web/queue.js',
+  'web/queue.css',
   'web/alerts.js',
   'web/alerts.css',
   'web/rounds.js',

@@ -1392,3 +1392,280 @@ test('pending reviews reserve room for a maximum-length UTF-8 reply before the b
   assert.equal(committed.tickets.length, 1);
   assert.equal(events.length, 5);
 });
+
+const readOverview = (call, user, options = {}) =>
+  call(
+    'overview',
+    user,
+    {},
+    {
+      method: 'GET',
+      query: 'project=' + (user?.project ?? project),
+      raw: undefined,
+      ...options,
+    },
+  );
+
+test('only a testing manager may request the project overview, before any board is read', async () => {
+  const { manager, login, call, store, managerGrant } = await administration();
+  const reporter = await login('one');
+  const operator = await login('ops');
+  const get = store.get;
+  const reads = [];
+  store.get = async (key) => {
+    if (['BOARD', 'ROSTER', 'PILOT_WINDOW'].includes(key.sk)) reads.push(key.sk);
+    return get(key);
+  };
+  await readOverview(call, null, { code: 401 });
+  for (const user of [reporter, operator]) await readOverview(call, user, { code: 403 });
+  for (const headers of [{ origin: landingOrigin }, { 'sec-fetch-site': 'cross-site' }]) {
+    await readOverview(call, manager, { code: 403, headers });
+  }
+  for (const query of [
+    '',
+    'project=' + project + '&project=' + project,
+    'project=' + project + '&key=extra',
+  ]) {
+    await readOverview(call, manager, { code: 400, query });
+  }
+  await readOverview(call, manager, { code: 403, query: 'project=unknown' });
+  await call('overview', manager, {}, { code: 405 });
+  await readOverview(call, manager, { method: 'PUT', code: 405 });
+  managerGrant.manageLandings = false;
+  await readOverview(call, manager, { code: 403 });
+  assert.deepEqual(reads, []);
+
+  const dev = fixture();
+  dev.grant('admin', 'operator').manageLandings = true;
+  await readOverview(dev.call, await dev.login('admin'), { code: 403 });
+});
+
+test('overview keeps same-number tickets separate across active and paused sites and returns only metadata', async () => {
+  const { manager, store, call, client, post, events, sent } = await followup();
+  await enableRounds(store);
+  const registry = await store.get(REGISTRY);
+  await store.put({ ...registry, version: registry.version + 1, runtimeBase: 'server-only' });
+  const first = await call('clients', manager, create);
+  const reporter = await client(first);
+  await call('rounds', manager, opening);
+  const { id } = await post(reporter, { ...report, roundId: 1, screenshot: encode(sample()) });
+  await propose(call, manager, id);
+  const comment = 'Falta la corrección de ortografía.';
+  await call('decision', reporter, { id, revision: 4, decision: 'changes', comment });
+
+  const other = { ...landing, title: 'Segundo sitio', domain: 'second.example.test', id: '', version: 0 };
+  const { project: secondId } = await call('configure', manager, config(other));
+  const second = { ...manager, project: secondId };
+  const access = await call('clients', second, create);
+  const duplicate = await post(await client(access, secondId));
+  assert.equal(duplicate.id, id);
+  const question = '¿Cuál es el texto final?';
+  await call('ask', second, { id, revision: 1, question });
+  await call('configure', second, config({ ...other, id: secondId, enabled: false, version: 1 }));
+
+  const count = events.length;
+  const start = seconds();
+  const data = await readOverview(call, second, { headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(data.stage, 'testing');
+  assert.equal(data.role, 'operator');
+  assert.equal(data.project, secondId);
+  assert.ok(data.csrf === manager.csrf && data.expires === manager.expires);
+  assert.ok(data.now >= start && data.now <= seconds());
+  assert.deepEqual(Object.keys(data).sort(), [
+    'csrf',
+    'expires',
+    'now',
+    'project',
+    'projects',
+    'role',
+    'stage',
+  ]);
+  assert.equal(data.projects.length, 2);
+  const primary = data.projects.find((site) => site.id === project);
+  const paused = data.projects.find((site) => site.id === secondId);
+  assert.ok(primary.enabled && !paused.enabled);
+  for (const site of [primary, paused]) {
+    assert.deepEqual(Object.keys(site).sort(), [
+      'clients',
+      'domain',
+      'enabled',
+      'endsAt',
+      'id',
+      'pages',
+      'round',
+      'tickets',
+      'title',
+      'unreadable',
+    ]);
+    assert.equal(site.unreadable, false);
+    assert.equal(site.pages, landing.pages.length);
+    assert.deepEqual(site.clients, { total: 1, active: 1 });
+    assert.ok(site.endsAt > start);
+    assert.equal(site.tickets.length, 1);
+    const [ticket] = site.tickets;
+    assert.deepEqual(Object.keys(ticket).sort(), [
+      'adjustments',
+      'approved',
+      'assigned',
+      'id',
+      'impact',
+      'roundId',
+      'status',
+      'updatedAt',
+      'waiting',
+    ]);
+    assert.equal(ticket.id, id);
+    assert.equal(ticket.impact, report.impact);
+    assert.ok(Number.isFinite(Date.parse(ticket.updatedAt)));
+    assert.equal(ticket.approved, false);
+  }
+  assert.deepEqual(primary.round, {
+    id: 1,
+    name: opening.name,
+    release: opening.release,
+    phase: 'open',
+    total: 1,
+    approved: 0,
+  });
+  assert.equal(paused.round, null);
+  const [returned] = primary.tickets;
+  const [pending] = paused.tickets;
+  assert.equal(returned.status, 'doing');
+  assert.equal(returned.roundId, 1);
+  assert.ok(returned.adjustments && returned.assigned && !returned.waiting);
+  assert.equal(pending.status, 'blocked');
+  assert.equal(pending.roundId, 0);
+  assert.ok(!pending.adjustments && !pending.assigned && pending.waiting);
+
+  const json = JSON.stringify(data);
+  for (const secret of [
+    first.id,
+    access.id,
+    first.code,
+    access.code,
+    create.alias.toLowerCase(),
+    manager.cookie,
+    landingOrigin,
+    'server-only',
+    report.expected,
+    question,
+    proposal,
+    comment,
+    ...Object.values(internal),
+  ])
+    assert.ok(!json.includes(secret));
+  assert.equal(events.length, count);
+  assert.equal(sent.length, 0);
+});
+
+// Simulate an authorization or project change after authenticated fan-out starts.
+function duringOverview(store, change) {
+  const get = store.get;
+  store.get = async (key) => {
+    const row = await get(key);
+    if (key.sk === 'BOARD') {
+      store.get = get;
+      await change();
+    }
+    return row;
+  };
+}
+
+test('overview discards collected rows after a lost session, revoked manager or changed registry', async () => {
+  const { call, login, post, manager, managerGrant, store } = await administration();
+  await post(await login('one'));
+  const registry = await store.get(REGISTRY);
+  duringOverview(store, () => store.put({ ...registry, version: registry.version + 1 }));
+  await readOverview(call, manager, { code: 409 });
+
+  duringOverview(store, () =>
+    store.drop({ pk: 'SESSION#' + hash(manager.cookie.split('=')[1]), sk: 'AUTH' }),
+  );
+  await readOverview(call, manager, { code: 401 });
+
+  const renewed = await login('admin');
+  duringOverview(store, () => {
+    managerGrant.manageLandings = false;
+  });
+  await readOverview(call, renewed, { code: 403 });
+});
+
+test('a project expiring mid-overview loses its round and reports while the manager session stays valid', async (t) => {
+  let clock = 2_000_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+  const { call, manager, login, post, store } = await administration();
+  await enableRounds(store);
+  await call('rounds', manager, opening);
+  await post(await login('one'), { ...report, roundId: 1 });
+  const key = { pk: rootPk, sk: 'BOARD' };
+  const endsAt = seconds() + 15;
+  await store.put({ ...(await store.get(key)), ttl: endsAt });
+  await store.put({ pk: rootPk, sk: 'PILOT_WINDOW', endsAt });
+  const before = await readOverview(call, manager);
+  assert.equal(before.projects[0].round.total, 1);
+  duringOverview(store, () => {
+    clock = endsAt * 1000;
+  });
+  const { projects, expires } = await readOverview(call, manager);
+  assert.equal(projects[0].endsAt, endsAt);
+  assert.equal(projects[0].round, null);
+  assert.deepEqual(projects[0].tickets, []);
+  assert.ok(expires > clock);
+});
+
+test('overview rechecks the permanent manager identity after reading the boards', async () => {
+  const { store } = await administration();
+  const username = 'qa-example';
+  const sub = randomUUID();
+  const password = randomUUID();
+  await store.put({
+    pk: rootPk,
+    sk: 'MEMBER#' + sub,
+    role: 'operator',
+    active: true,
+    manageLandings: true,
+    permanent: true,
+    username,
+    grantVersion: randomUUID(),
+  });
+  let enabled = true;
+  const auth = {
+    current: async (name) => (enabled && name === username ? sub : undefined),
+    login: async (name, supplied) => (name === username && supplied === password ? sub : undefined),
+  };
+  const api = createService({ store, auth, origin, stage: 'testing' });
+  const login = await api({
+    method: 'POST',
+    path: '/api/administrator',
+    raw: JSON.stringify({ project, username, password }),
+    headers: { origin, 'content-type': 'application/json' },
+  });
+  assert.equal(login.statusCode, 200);
+  const read = () =>
+    api({
+      method: 'GET',
+      path: '/api/overview',
+      query: 'project=' + project,
+      headers: {},
+      cookies: [login.cookies[0].split(';')[0]],
+    });
+  const allowed = await read();
+  assert.equal(allowed.statusCode, 200);
+  assert.equal(JSON.parse(allowed.body).projects.length, 1);
+  assert.ok(!allowed.body.includes(sub) && !allowed.body.includes(username));
+  duringOverview(store, () => {
+    enabled = false;
+  });
+  const denied = await read();
+  assert.equal(denied.statusCode, 403);
+  assert.deepEqual(Object.keys(JSON.parse(denied.body)), ['error']);
+});
+
+test('overview throttles repeated scans per manager across sessions without blocking individual boards', async (t) => {
+  t.mock.method(Date, 'now', () => 2_000_000_000_000);
+  const { call, login, manager } = await administration();
+  const second = await login('admin');
+  for (let i = 0; i < 12; i++) await readOverview(call, manager);
+  await readOverview(call, second, { code: 429 });
+  assert.equal((await call('state', second)).project, project);
+});

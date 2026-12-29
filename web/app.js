@@ -8,7 +8,19 @@ const params = new URLSearchParams(location.search);
 const project = params.get('project') || 'zooberiah';
 const local = location.origin === 'http://127.0.0.1:4330';
 const testing = document.documentElement.dataset.stage === 'testing';
-const boardEntry = testing && location.pathname === '/board';
+const overviewEntry = testing && location.pathname === '/projects';
+const boardEntry = testing && (location.pathname === '/board' || overviewEntry);
+const overviewRoot = q('#overview');
+let overviewFilters, deadlineTimer;
+if (overviewEntry) {
+  document.title = 'Proyectos de QA · ZooBeriah';
+  for (const href of ['/overview.css', '/queue.css']) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    document.head.append(link);
+  }
+}
 let credentialsMode = boardEntry;
 const passwordForm = q('#password-form');
 const labels = {
@@ -297,6 +309,10 @@ const context = (t) =>
   );
 function reset() {
   epoch++;
+  clearTimeout(deadlineTimer);
+  overviewFilters = undefined;
+  overviewRoot.replaceChildren();
+  overviewRoot.hidden = true;
   clearAlerts?.();
   clearAlerts = undefined;
   clearRounds?.();
@@ -400,7 +416,7 @@ function showLogin() {
   q('#access').hidden = !testing || credentialsMode;
   q('#login-mode').textContent = credentialsMode ? 'Usar código temporal' : 'Entrar como administrador';
   if (credentialsMode) {
-    q('#login h1').textContent = 'Administrar QA';
+    q('#login h1').textContent = overviewEntry ? 'Todos los proyectos' : 'Administrar QA';
     q('#intro').textContent = 'Ingresa con tu cuenta de Amazon Cognito. La sesión dura hasta 30 minutos.';
   } else if (testing) {
     q('#intro').textContent =
@@ -411,6 +427,7 @@ function showLogin() {
   if (local) q('#intro').textContent = 'Elige una de las dos cuentas del ensayo en desarrollo.';
 }
 function validRoute() {
+  if (overviewEntry && [...params.keys()].some((k) => k !== 'project')) return false;
   return (
     [...params.keys()].every(
       (k) => ['project', 'page', 'target', 'width', ...pinNames].includes(k) && params.getAll(k).length === 1,
@@ -424,9 +441,14 @@ function validRoute() {
 }
 async function load() {
   const runId = ++epoch;
-  let result;
+  let result, mountOverview;
+  const started = performance.now();
   try {
-    result = await api('state');
+    if (overviewEntry) {
+      ({ mountOverview } = await import('./overview.js'));
+      if (runId !== epoch) return;
+      result = await api('overview');
+    } else result = await api('state');
   } catch (e) {
     if (runId !== epoch) return;
     if (e.status === 401 || e.status === 403) {
@@ -434,6 +456,10 @@ async function load() {
       showLogin();
       if (e.status === 403) message(e);
       return;
+    }
+    if (overviewEntry) {
+      overviewRoot.replaceChildren(button('Volver a intentar', () => run(load), 'secondary'));
+      overviewRoot.hidden = false;
     }
     throw e;
   }
@@ -447,14 +473,17 @@ async function load() {
       reset();
       showLogin();
     },
-    Math.max(0, state.expires - Date.now()),
+    Math.max(
+      0,
+      state.expires - (overviewEntry ? state.now * 1000 + 1000 + performance.now() - started : Date.now()),
+    ),
   );
   const owner = state.role === 'operator';
   q('#login').hidden = true;
-  q('#review').hidden = !owner;
-  q('#report').hidden = owner;
+  q('#review').hidden = !owner || overviewEntry;
+  q('#report').hidden = owner || overviewEntry;
   for (const node of document.querySelectorAll('.project'))
-    node.textContent = state.title + ' · ' + state.stage;
+    node.textContent = overviewEntry ? '' : state.title + ' · ' + state.stage;
   q('#controls').replaceChildren(
     button('Actualizar', () => run(load), 'secondary'),
     button('Salir', () =>
@@ -466,6 +495,26 @@ async function load() {
       }),
     ),
   );
+  if (overviewEntry) {
+    overviewRoot.hidden = false;
+    overviewFilters = mountOverview({ root: overviewRoot, state, filters: overviewFilters });
+    clearTimeout(deadlineTimer);
+    const firstExpiry = Math.min(...state.projects.map((p) => p.endsAt).filter((t) => t > state.now));
+    if (firstExpiry * 1000 < state.expires)
+      deadlineTimer = setTimeout(
+        () => {
+          overviewRoot.replaceChildren();
+          run(load);
+        },
+        Math.max(0, (firstExpiry - state.now) * 1000),
+      );
+    return;
+  }
+  if (testing && state.admin) {
+    const all = el('a', 'Todos los proyectos', 'project-home');
+    all.href = '/projects?project=' + encodeURIComponent(project);
+    q('#controls').prepend(all);
+  }
   clearAlerts?.();
   alertsRoot.hidden = !state.alerts;
   clearAlerts = state.alerts
@@ -533,7 +582,17 @@ async function load() {
         ),
       );
     }
-    if (state.admin) mountAdmin({ root: q('#admin'), admin: state.admin, project, run, api, load });
+    if (state.admin) {
+      const initialMode = boardEntry && /^#panel=(clients|settings|new)$/.exec(location.hash)?.[1];
+      mountAdmin({ root: q('#admin'), admin: state.admin, project, run, api, load, initialMode });
+      if (initialMode) {
+        history.replaceState(null, '', location.pathname + location.search);
+        const panel = q('#ad-settings');
+        panel.tabIndex = -1;
+        panel.focus({ preventScroll: true });
+        q('#admin').scrollIntoView({ block: 'start' });
+      }
+    }
     select(
       q('#scope'),
       [['', 'Todas las páginas'], ...pages().map((p) => [p.id, p.title])],
@@ -940,7 +999,7 @@ channels.onmessage = init;
 // Email apps can reuse an existing tab. A fragment-only navigation does
 // not rerun init. Refresh the authorized list before locating the ticket.
 window.addEventListener('hashchange', () => {
-  if (!state || !/^#ticket=QA-\d{3}$/.test(location.hash)) return;
+  if (overviewEntry || !state || !/^#ticket=QA-\d{3}$/.test(location.hash)) return;
   const replying = editingReply();
   const editing = document.querySelector(
     '#ad-settings:not([hidden]), #qa-alerts-panel:not([hidden]), #personal:not([hidden]), dialog[open], #qa-round-editor:not([hidden])',
