@@ -50,4 +50,7 @@ jobs:
           node test/screenshot-browser.mjs
           node test/alerts-browser.mjs
           node test/followup-browser.mjs
+          node test/rounds-browser.mjs
+          node test/decision-browser.mjs
+          node test/review-browser.mjs
           npm audit --omit=dev --audit-level=high

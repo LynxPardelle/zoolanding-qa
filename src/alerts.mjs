@@ -142,6 +142,7 @@ export async function deliver(ctx, { action, id, status, owner, priorStatus }) {
   if (owner === 'integration' || !ctx.site.enabled || !ctx.notify) return;
   const recipients = [];
   if (action === 'report') recipients.push(['team', 'report'], [owner, 'receipt']);
+  if (action === 'decision') recipients.push(['team', status === 'done' ? 'approved' : 'changes']);
   if (action === 'answer') recipients.push(['team', 'answer']);
   if (action === 'ask') recipients.push([owner, 'ask']);
   if (action === 'update' && status !== priorStatus) recipients.push([owner, 'status']);

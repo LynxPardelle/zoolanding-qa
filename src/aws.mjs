@@ -221,7 +221,7 @@ export function boardTransaction(TableName, record, session, member, event, regi
     if (!Number.isSafeInteger(ttl) || ttl <= now || ttl !== event.ttl)
       throw new Refusal(
         410,
-        'Esta ronda de pruebas terminó. Contacta al equipo para solicitar otro espacio de revisión.',
+        'El plazo de pruebas del proyecto terminó. Contacta al equipo para solicitar otro espacio de revisión.',
       );
     const Key = { pk, sk: 'PILOT_WINDOW' };
     items.push(

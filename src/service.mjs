@@ -1,5 +1,6 @@
 import { preferences, deliver } from './alerts.mjs';
 import { sanitizeShot } from './screenshot.mjs';
+import { changeRound, roundView, intakeRound, writable } from './rounds.mjs';
 import { Board } from './board.mjs';
 import { invite, redeem, latestKey, unavailable } from './invitation.mjs';
 import { adminName, permanentAdmin, validPassword } from './administrator.mjs';
@@ -21,7 +22,8 @@ const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12
 const versionId = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const now = () => Math.floor(Date.now() / 1000);
 const windowSeconds = 30 * 24 * 60 * 60;
-const expired = 'Esta ronda de pruebas terminó. Contacta al equipo para solicitar otro espacio de revisión.';
+const expired =
+  'El plazo de pruebas del proyecto terminó. Contacta al equipo para solicitar otro espacio de revisión.';
 
 function authorized(member, stage) {
   if (
@@ -397,6 +399,13 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         version: 0,
       };
       const board = new Board(pages, current.tickets, current.lastTicket);
+      // Never downgrade a project already using approvals to technical closure.
+      const rounds =
+        testing &&
+        site &&
+        (registry.roundsEnabled === true ||
+          !!current.rounds ||
+          current.tickets.some((t) => t.roundId !== undefined));
       const mine = (t) => current.owners[t.id] === who;
       const alerts = followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
@@ -455,6 +464,16 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         return json({
           project,
           ...(admin && { admin }),
+          ...(rounds && {
+            rounds: roundView(
+              current,
+              tickets,
+              operator,
+              manager && site.enabled && !(window?.endsAt <= now()),
+            ),
+            ...(!operator &&
+              site.enabled && { reviewSite: { domain: site.domain, origin: registry.landingOrigin } }),
+          }),
           ...(followup && { screenshots: true }),
           ...(alerts && (!window || window.endsAt > now()) && { alerts: await preferences(ctx) }),
           title: cat.title,
@@ -469,9 +488,14 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       }
       await store.limit('WRITE#' + who, 45);
       let result, bytes;
-      const priorStatus = current.tickets.find((t) => t.id === input.id)?.status;
+      const ticket = current.tickets.find((t) => t.id === input.id);
+      const priorStatus = ticket?.status;
+      const changingRound = path === '/api/rounds';
       const importing = path === '/api/import';
-      if (importing || path === '/api/report') {
+      if (changingRound) {
+        ensure(rounds && manager && site.enabled, denied, 403);
+        result = changeRound(current, input);
+      } else if (importing || path === '/api/report') {
         ensure(importing === operator, denied, 403);
         let key, report;
         if (importing) {
@@ -510,18 +534,28 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           ensure(seen.digest === digest, conflict, 409);
           return json({ id: seen.id, status: 'new' });
         }
-        result = board.report(report, crypto.randomUUID());
+        let roundId;
+        if (!importing && rounds) {
+          roundId = intakeRound(current, report.roundId);
+          delete report.roundId;
+        }
+        result = board.report(report, crypto.randomUUID(), roundId);
         if (bytes) (current.shots ??= []).push(result.id);
         current.owners[result.id] = importing ? 'integration' : who;
         current.receipts[key] = { id: result.id, digest };
       } else {
-        ensure(['/api/ask', '/api/answer', '/api/update'].includes(path), denied, 404);
+        ensure(['/api/ask', '/api/answer', '/api/update', '/api/decision'].includes(path), denied, 404);
         ensure(typeof input.id === 'string' && /^QA-\d{3}$/.test(input.id), denied, 404);
-        if (path === '/api/answer') {
+        if (path === '/api/answer' || path === '/api/decision') {
           ensure(!operator && mine(input), denied, 403);
-          result = board.answer(input);
+          writable(current, ticket);
+          if (path === '/api/decision') {
+            ensure(rounds, denied, 403);
+            result = board.decide(input);
+          } else result = board.answer(input);
         } else {
           ensure(operator, denied, 403);
+          writable(current, ticket);
           ensure(current.owners[input.id] !== 'integration' || path !== '/api/ask', denied, 409);
           result = path === '/api/ask' ? board.ask(input) : board.update(input);
         }
@@ -533,7 +567,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         ensure(current.ttl > now(), expired, 410);
       }
       ensure(
-        Buffer.byteLength(JSON.stringify(current)) < 330000,
+        // Reserve the maximum encoded decision for each outstanding proposal.
+        Buffer.byteLength(JSON.stringify(current)) +
+          current.tickets.filter((t) => t.status === 'awaiting').length * 1800 <
+          330000,
         'Límite del piloto alcanzado. Contacta al equipo.',
         409,
       );
@@ -554,7 +591,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         bytes ? { pk, sk: 'SHOT#' + result.id, bytes, owner: who, ttl: current.ttl } : undefined,
       );
       // An SES outage cannot roll back a ticket or turn a committed write into a retry.
-      if (followup && registry.invitations === true && notify && !importing) {
+      if (followup && registry.invitations === true && notify && !importing && !changingRound) {
         await deliver(ctx, {
           action: path.slice(5),
           id: result.id,
@@ -563,7 +600,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           priorStatus,
         }).catch(() => {});
       }
-      return json({ id: result.id, status: result.status });
+      return json(changingRound ? { ok: true, ...result } : { id: result.id, status: result.status });
     } catch (error) {
       const known = error instanceof Refusal;
       const collision = error?.name === 'TransactionCanceledException';

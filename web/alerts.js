@@ -97,7 +97,7 @@ export function mountAlerts({ root, alerts, api, load, run }) {
     body,
     element(
       'p',
-      'Guardamos tu correo para estos avisos. Las capturas y los comentarios se consultan en el portal. Los avisos duran hasta 30 días o hasta que venza el acceso o la ronda. Al renovar, comprueba si debes activarlos de nuevo.',
+      'Guardamos tu correo para estos avisos. Las capturas y los comentarios se consultan en el portal. Los avisos duran hasta 30 días o hasta que venza el acceso o el plazo del proyecto. Al renovar, comprueba si debes activarlos de nuevo.',
       'fine',
     ),
     element('p', 'Aunque falle un aviso, el folio y las respuestas se conservan en el portal.', 'fine'),

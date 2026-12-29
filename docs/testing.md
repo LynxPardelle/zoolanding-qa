@@ -32,7 +32,7 @@ For a lost code or withdrawal, revoke its membership immediately. Revoke before 
 node --use-system-ca scripts/testing-access.mjs revoke cliente-02
 ```
 
-Codes last up to seven days by default and sessions last up to 30 minutes. The first report starts a fixed 30-day testing window shared by this project. The API stops serving its records at expiry. DynamoDB TTL purges records asynchronously. Point-in-time recovery can retain prior states under the stack recovery policy. A content-free deadline marker prevents accidental reuse of an expired namespace. Delete expired Cognito identities and their local records after the round. [Email invitations](invitations.md) require explicit manager confirmation and a separately enabled TEST sender. AI synchronization and release publication remain disabled. The pilot is limited to 100 tickets and a serialized board below 330,000 bytes.
+Codes last up to seven days by default and sessions last up to 30 minutes. The first report or the opening of the [first named round](rounds.md), whichever comes first, starts a fixed 30-day window for the project. The API stops serving its records at expiry. DynamoDB TTL purges records asynchronously. Point-in-time recovery can retain prior states under the stack recovery policy. A content-free deadline marker prevents accidental reuse of an expired namespace. Delete expired Cognito identities and their local records after the round. [Email invitations](invitations.md) require explicit manager confirmation and a separately enabled TEST sender. AI synchronization and release publication remain disabled. The pilot is limited to 100 tickets and a serialized board below 330,000 bytes.
 
 ## Verification
 

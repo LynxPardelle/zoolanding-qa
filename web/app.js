@@ -1,4 +1,6 @@
 import { createScreenshot, previewShot } from './screenshot.js';
+import { mountRounds } from './rounds.js';
+import { decisionPanel } from './decision.js';
 import { mountAlerts } from './alerts.js';
 import { mountAdmin, clearAdmin } from './admin.js';
 const q = (s) => document.querySelector(s);
@@ -22,6 +24,7 @@ const states = {
   doing: 'En curso',
   blocked: 'Bloqueado',
   verify: 'En pruebas',
+  awaiting: 'Por aprobar',
   done: 'Verificado',
 };
 const moves = {
@@ -29,6 +32,7 @@ const moves = {
   doing: ['verify', 'blocked'],
   blocked: ['doing'],
   verify: ['done', 'doing', 'blocked'],
+  awaiting: ['doing'],
   done: ['doing'],
 };
 const el = (tag, text, style) => {
@@ -52,7 +56,37 @@ const capture = q('#capture'),
   edit = q('#edit');
 const attachment = q('#attachment'),
   alertsRoot = q('#alerts');
-let screenshot, clearAlerts;
+const roundsRoot = q('#rounds');
+let screenshot,
+  clearAlerts,
+  clearRounds,
+  filterRound = '';
+const currentRound = () => state.rounds?.items.at(-1);
+const accepting = () => !currentRound() || currentRound().phase === 'open';
+const inFilter = (t) => !filterRound || filterRound === String(t.roundId ?? 'legacy');
+const locked = (t) => !!t.roundId && (currentRound()?.id !== t.roundId || currentRound().phase === 'closed');
+function roundLabel(t) {
+  if (!state.rounds) return '';
+  if (t.roundId === undefined) return 'Anterior';
+  if (!t.roundId) return 'Sin agrupar';
+  const round = state.rounds.items.find((r) => r.id === t.roundId);
+  return 'Ronda ' + t.roundId + (round ? ' · ' + round.name : '');
+}
+function statusLabel(t) {
+  if (t.status === 'done' && t.roundId !== undefined) return 'Aprobado por el cliente';
+  return states[t.status];
+}
+function decision(t, operator) {
+  return decisionPanel({
+    ticket: t,
+    operator,
+    locked: locked(t),
+    api,
+    run,
+    load,
+    reviewUrl: t.status === 'awaiting' && (!operator || !validPin(t)) ? pinLink(t)?.href : undefined,
+  });
+}
 function showAttachment(ticket) {
   if (!ticket.hasScreenshot) return [];
   const area = el('div');
@@ -78,6 +112,12 @@ function showAttachment(ticket) {
   );
   area.append(view);
   return [area];
+}
+function editingReply() {
+  return (
+    !!q('.qa-deciding') ||
+    Array.from(document.querySelectorAll('#mine textarea')).some((field) => field.value && !field.readOnly)
+  );
 }
 function focusTicket(owner) {
   const requested = /^#ticket=(QA-\d{3})$/.exec(location.hash);
@@ -138,26 +178,29 @@ function forgetPin() {
 
 function pinLink(t) {
   const admin = state.admin;
-  const site = admin?.projects.find((p) => p.id === project && p.enabled);
-  const page = site?.pages.find((p) => p.id === t.page && p.path === pageOf(t).path);
+  const site = admin?.projects.find((p) => p.id === project && p.enabled) ?? state.reviewSite;
+  const page = admin
+    ? site?.pages.find((p) => p.id === t.page && p.path === pageOf(t).path)
+    : site && pages().find((p) => p.id === t.page);
   if (
     !testing ||
     state.stage !== 'testing' ||
     !page ||
     (state.project && state.project !== project) ||
     !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(t.target) ||
-    (t.target !== 'page' && !page.controls.some((c) => c.id === t.target)) ||
+    (t.target !== 'page' && !(page.controls ?? page.targets).some((c) => c.id === t.target)) ||
     !/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}$/.test(site.domain) ||
     !(page.path === '/' || /^(?:\/[a-z][a-z0-9-]*)+$/.test(page.path))
   )
     return;
   try {
     // The destination comes only from the current testing registry, never the ticket or query.
-    const url = new URL(admin.landingOrigin);
-    if (url.protocol !== 'https:' || url.origin !== admin.landingOrigin || url.port) return;
+    const origin = admin ? admin.landingOrigin : site.origin;
+    const url = new URL(origin);
+    if (url.protocol !== 'https:' || url.origin !== origin || url.port) return;
     url.pathname = page.path;
     url.search = new URLSearchParams({ draftDomain: site.domain, qa: 'send' });
-    url.hash = 'pin=' + [t.target, ...pinNames.map((k) => t[k])].join(',');
+    if (validPin(t)) url.hash = 'pin=' + [t.target, ...pinNames.map((k) => t[k])].join(',');
     const link = el('a', 'Ver punto en la página');
     link.href = url.href;
     link.target = '_blank';
@@ -256,6 +299,11 @@ function reset() {
   epoch++;
   clearAlerts?.();
   clearAlerts = undefined;
+  clearRounds?.();
+  clearRounds = undefined;
+  roundsRoot.replaceChildren();
+  roundsRoot.hidden = true;
+  filterRound = '';
   alertsRoot.replaceChildren();
   alertsRoot.hidden = attachment.hidden = true;
   screenshot?.reset();
@@ -356,7 +404,7 @@ function showLogin() {
     q('#intro').textContent = 'Ingresa con tu cuenta de Amazon Cognito. La sesión dura hasta 30 minutos.';
   } else if (testing) {
     q('#intro').textContent =
-      'Ingresa tu código privado. El equipo conservará los reportes de esta ronda durante un máximo de 30 días en el tablero.';
+      'Ingresa tu código privado. El equipo conservará los reportes de este proyecto durante un máximo de 30 días en el tablero.';
     q('#login h1').textContent = 'Revisión del sitio';
   }
   q('#pilot').hidden = !local;
@@ -423,6 +471,43 @@ async function load() {
   clearAlerts = state.alerts
     ? mountAlerts({ root: alertsRoot, alerts: state.alerts, api, load, run })
     : undefined;
+  clearRounds?.();
+  roundsRoot.hidden = !state.rounds;
+  if (
+    /^#ticket=QA-\d{3}$/.test(location.hash) ||
+    (!state.tickets.some(inFilter) && !state.rounds?.items.some((r) => String(r.id) === filterRound))
+  )
+    filterRound = '';
+  clearRounds = state.rounds
+    ? mountRounds({
+        root: roundsRoot,
+        rounds: state.rounds,
+        projectTitle: state.title + ' · TEST',
+        tickets: state.tickets,
+        api,
+        load,
+        run,
+        selected: filterRound,
+        onFilter(value) {
+          if (pending || editingReply()) {
+            message({ status: 409, message: 'Termina tu respuesta antes de cambiar el filtro.' });
+            return false;
+          }
+          filterRound = value;
+          if (owner) board();
+          else reports();
+        },
+      })
+    : undefined;
+  if (!owner) {
+    const preview = q('#confirm');
+    if ((!preview.hidden && preview.dataset.round !== String(currentRound()?.id ?? 0)) || !accepting()) {
+      preview.hidden = true;
+      preview.replaceChildren();
+    }
+    capture.hidden = !accepting() || !preview.hidden;
+    q('#report-heading').textContent = accepting() ? 'Pedir un cambio' : 'Seguimiento de cambios';
+  }
   attachment.hidden = owner || !state.screenshots;
   if (!attachment.hidden) screenshot ??= createScreenshot(attachment);
   else screenshot?.reset();
@@ -493,7 +578,7 @@ async function load() {
   reports();
   focusTicket(false);
   if (testing && result.endsAt)
-    q('#expiry').textContent = 'La ronda de revisión termina el ' + format(result.endsAt * 1000) + '.';
+    q('#expiry').textContent = 'El plazo del proyecto termina el ' + format(result.endsAt * 1000) + '.';
 }
 function targets(id) {
   const p = pages().find((p) => p.id === q('#page').value);
@@ -507,12 +592,16 @@ function targets(id) {
 function reports() {
   const mine = q('#mine');
   mine.replaceChildren();
-  for (const t of state.tickets.slice().reverse()) {
+  for (const t of state.tickets.filter(inFilter).reverse()) {
     const item = el('article');
     item.id = 'report-' + t.id;
     item.tabIndex = -1;
     item.append(
-      el('strong', t.id + ' · ' + states[t.status]),
+      ...(state.rounds ? [el('small', roundLabel(t), 'report-round')] : []),
+      el(
+        'strong',
+        t.id + ' · ' + (t.status === 'done' && t.roundId !== undefined ? 'Finalizado' : states[t.status]),
+      ),
       el('p', context(t), 'origin'),
       ...pinSummary(t),
       ...showAttachment(t),
@@ -537,14 +626,21 @@ function reports() {
         );
       }
     }
+    item.append(decision(t, false));
     mine.append(item);
   }
-  if (!state.tickets.length) mine.append(el('p', 'Aquí aparecerá el avance de tus solicitudes.', 'fine'));
+  if (!mine.childElementCount) mine.append(el('p', 'Aquí aparecerá el avance de tus solicitudes.', 'fine'));
 }
 capture.onsubmit = (e) => {
   e.preventDefault();
   if (pending) return;
-  const input = { ...Object.fromEntries(new FormData(capture)), width, ...currentPin() };
+  if (!state || !accepting()) return;
+  const input = {
+    ...Object.fromEntries(new FormData(capture)),
+    width,
+    ...currentPin(),
+    ...(state.rounds && { roundId: currentRound()?.id ?? 0 }),
+  };
   if (!attachment.hidden && screenshot) {
     if (screenshot.busy())
       return message({
@@ -563,8 +659,10 @@ capture.onsubmit = (e) => {
     previous = JSON.stringify(input);
   }
   const pane = q('#confirm');
+  pane.dataset.round = String(input.roundId ?? 0);
   pane.replaceChildren(
     el('h2', 'Revisa tu solicitud'),
+    ...(state.rounds ? [el('strong', roundLabel(input))] : []),
     el('p', context(input)),
     ...pinSummary(input),
     ...(input.screenshot
@@ -585,6 +683,7 @@ capture.onsubmit = (e) => {
         pane.hidden = true;
         capture.hidden = false;
         capture.elements.expected.value = capture.elements.actual.value = '';
+        if (!inFilter(input)) filterRound = '';
         q('#receipt').textContent = receipt.id + ' · Reporte recibido';
         await load();
         window.scrollTo(0, 0);
@@ -611,6 +710,7 @@ function board() {
     impact = q('#impact').value;
   const rows = state.tickets.filter(
     (t) =>
+      inFilter(t) &&
       (!scope || t.page === scope) &&
       (!impact || t.impact === impact) &&
       [t.id, t.assignee, t.expected, t.actual, targetOf(t).label, t.clientAlias || ''].some((v) =>
@@ -620,10 +720,12 @@ function board() {
   q('#count').textContent = rows.length + ' de ' + state.tickets.length + ' tareas';
   const lanes = q('#board');
   lanes.replaceChildren();
+  lanes.classList.toggle('with-approvals', !!state.rounds);
   for (const [key, label] of Object.entries(states)) {
+    if (key === 'awaiting' && !state.rounds) continue;
     const group = rows.filter((t) => t.status === key).reverse(),
       lane = el('section', null, 'lane ' + key);
-    const title = el('h2', label);
+    const title = el('h2', key === 'done' && state.rounds ? 'Finalizados' : label);
     title.append(el('span', String(group.length)));
     lane.append(title);
     for (const t of group) {
@@ -632,6 +734,8 @@ function board() {
       top.append(el('span', labels[t.impact], t.impact));
       card.append(
         top,
+        ...(state.rounds ? [el('span', roundLabel(t), 'by')] : []),
+        ...(state.rounds && t.status === 'done' ? [el('span', statusLabel(t), 'by')] : []),
         el('span', pageOf(t).title + ' · ' + targetOf(t).label, 'origin'),
         ...pinSummary(t, 'card'),
         ...(t.hasScreenshot ? [el('span', 'Captura adjunta', 'by')] : []),
@@ -658,13 +762,26 @@ function inspect(t) {
     el('h3', 'Resultado esperado'),
     el('p', t.expected),
   );
+  if (state.rounds) detail.prepend(el('p', roundLabel(t) + ' · ' + statusLabel(t), 'by'));
+  detail.append(decision(t, true));
+  if (locked(t)) detail.append(el('strong', 'Ronda cerrada · Solo lectura'));
   if (t.actual) detail.append(el('strong', 'Resultado actual'), el('p', t.actual));
   for (const row of history)
     detail.append(el('strong', row.question), el('p', row.answer || 'Esperando respuesta'));
   question.replaceChildren();
   const text = el('textarea');
   text.maxLength = 500;
-  if (t.page !== 'intake' && t.status !== 'done' && !waiting && history.length < 5) {
+  const readonly = locked(t);
+  const withdraw = t.roundId !== undefined && ['awaiting', 'done'].includes(t.status);
+  edit.hidden = readonly;
+  if (
+    !readonly &&
+    !withdraw &&
+    t.page !== 'intake' &&
+    t.status !== 'done' &&
+    !waiting &&
+    history.length < 5
+  ) {
     const details = el('details'),
       label = el('label', 'Pregunta visible para el cliente');
     label.append(text);
@@ -685,18 +802,44 @@ function inspect(t) {
     );
     question.append(details);
   }
+  const options = [t.status, ...(waiting ? [] : moves[t.status])];
+  if (t.roundId !== undefined && t.status === 'verify') options[options.indexOf('done')] = 'awaiting';
+  const status = q('#status');
+  const submit = edit.querySelector('button');
   select(
-    q('#status'),
-    [t.status, ...(waiting ? [] : moves[t.status])].map((k) => [k, states[k]]),
+    status,
+    options.map((k) => [
+      k,
+      k === t.status ? statusLabel(t) : k === 'awaiting' ? 'Solicitar aprobación' : states[k],
+    ]),
   );
+  status.onchange = () => {
+    const propose = status.value === 'awaiting' && !withdraw;
+    edit.elements.summary.disabled = q('#public-summary').hidden = !propose;
+    submit.disabled = readonly || (withdraw && status.value === t.status);
+    submit.textContent = propose
+      ? 'Solicitar aprobación'
+      : withdraw && status.value === 'doing'
+        ? 'Volver a trabajar'
+        : 'Guardar tarea';
+  };
+  status.onchange();
   for (const id of ['assignee', 'note', 'evidence']) edit.elements[id].value = t[id];
   q('#help').textContent = waiting
     ? 'Hay una pregunta pendiente.'
-    : 'Solo el equipo ve estos campos. Para verificar, registra responsable, solución y evidencia.';
+    : withdraw
+      ? 'Volver a En curso retira la revisión vigente y borra la evidencia. Se conserva el historial.'
+      : 'El responsable, la nota y la evidencia son privados. Completa los tres campos para verificar.';
   q('#issue').textContent = '';
   edit.onsubmit = (e) => {
     e.preventDefault();
     run(async () => {
+      if (
+        submit.disabled ||
+        (withdraw &&
+          !confirm('¿Volver a trabajar en este cambio? Se necesitarán nuevas pruebas y aprobación.'))
+      )
+        return;
       if (text.value.trim())
         throw Object.assign(new Error('Envía o borra la pregunta primero.'), { status: 400 });
       await api('update', { id: t.id, revision: t.revision, ...Object.fromEntries(new FormData(edit)) });
@@ -798,9 +941,9 @@ channels.onmessage = init;
 // not rerun init. Refresh the authorized list before locating the ticket.
 window.addEventListener('hashchange', () => {
   if (!state || !/^#ticket=QA-\d{3}$/.test(location.hash)) return;
-  const replying = Array.from(document.querySelectorAll('#mine textarea')).some((field) => field.value);
+  const replying = editingReply();
   const editing = document.querySelector(
-    '#ad-settings:not([hidden]), #qa-alerts-panel:not([hidden]), #personal:not([hidden]), dialog[open]',
+    '#ad-settings:not([hidden]), #qa-alerts-panel:not([hidden]), #personal:not([hidden]), dialog[open], #qa-round-editor:not([hidden])',
   );
   if (replying || editing || pending) {
     message({
