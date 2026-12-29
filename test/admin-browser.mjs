@@ -58,6 +58,14 @@ async function exercise(context, width) {
   let closed = false;
   let issued;
   let confirmations = 0;
+  let portal = 'true';
+  const linked = new Set();
+  const recipient = 'qa+fixture@example.invalid';
+  let portalRequests = 0;
+  let removalWarnings = 0;
+  let expired = false;
+  const pendingLink = Promise.withResolvers();
+  const hasRecipient = (text) => text.includes(recipient) || text.includes(encodeURIComponent(recipient));
   const rosterOf = (id) =>
     rosters.get(id) || { pk: 'PROJECT#fixture#' + id, sk: 'ROSTER', version: 0, clients: [] };
 
@@ -66,6 +74,7 @@ async function exercise(context, width) {
       value: {
         async writeText(text) {
           window.copiedLength = text.length;
+          window.copiedPortal = text === location.origin + '/portal';
         },
       },
     });
@@ -73,6 +82,7 @@ async function exercise(context, width) {
   await context.route('**/*', async (route) => {
     try {
       const request = route.request();
+      assert.ok(!hasRecipient(request.url()));
       const url = new URL(request.url());
       assert.equal(url.origin, origin);
       if (assets.has(url.pathname)) return route.fulfill(assets.get(url.pathname));
@@ -97,7 +107,13 @@ async function exercise(context, width) {
             admin: {
               landingOrigin,
               projects: registry.projects,
-              clients: publicClients(roster),
+              portal,
+              invitations: true,
+              clients: publicClients(roster).map((row) => ({
+                ...row,
+                ...(linked.has(row.id) && { portalLinked: true }),
+                ...(expired && { expires: 1 }),
+              })),
               clientVersion: roster.version,
               endsAt: Math.floor(Date.now() / 1000) + (closed ? -1 : 86400),
             },
@@ -106,6 +122,29 @@ async function exercise(context, width) {
       }
       assert.equal(request.method(), 'POST');
       assert.ok(request.headers()['x-qa-csrf'] === csrf);
+      if (url.pathname === '/api/portal-link') {
+        const row = roster.clients.find((r) => r.id === body.id);
+        assert.ok(portal === true && row);
+        const action = linked.has(row.id) ? 'unlink' : 'link';
+        assert.deepEqual(body, {
+          project,
+          version: roster.version,
+          action,
+          id: row.id,
+          ...(action === 'link' && { email: recipient }),
+        });
+        portalRequests++;
+        if (action === 'link') {
+          assert.ok(active.enabled && row.active && !closed && !expired);
+          if (portalRequests === 1) return route.fulfill({ status: 409, json: { error: recipient } });
+          if (portalRequests === 2) await pendingLink.promise;
+          linked.add(row.id);
+        } else {
+          linked.delete(row.id);
+        }
+        roster.version++;
+        return route.fulfill({ json: { ok: true } });
+      }
       if (url.pathname === '/api/configure') {
         const result = configure(registry, body.config, project);
         registry = result.registry;
@@ -116,6 +155,7 @@ async function exercise(context, width) {
         assert.ok(body.action === 'revoke' || (active.enabled && !closed));
         const { action, alias, id, days } = body;
         const result = changeClient({ pk: roster.pk, roster, action, alias, id, days });
+        linked.delete(result.id);
         rosters.set(project, result.roster);
         issued = result.code;
         return route.fulfill({ json: { code: issued, id: result.id, expires: result.member.ttl } });
@@ -129,8 +169,12 @@ async function exercise(context, width) {
 
   const page = await context.newPage();
   page.on('pageerror', () => errors.push('page error'));
+  page.on('console', (event) => {
+    if (hasRecipient(event.text())) errors.push('Recipient in console');
+  });
   page.on('dialog', async (dialog) => {
     confirmations++;
+    if (dialog.message().includes('desvinculará el correo del portal')) removalWarnings++;
     await dialog.accept();
   });
   const panel = page.locator('#admin');
@@ -155,6 +199,37 @@ async function exercise(context, width) {
     await button('Crear acceso').waitFor();
     assert.ok(await button('Crear acceso').isDisabled());
     assert.equal(await button('Renovar').count(), 0);
+    assert.equal(await button('Vincular correo').count(), 0);
+  };
+  const dialog = panel.getByRole('dialog');
+  const email = dialog.getByLabel('Correo del cliente');
+  const repeat = dialog.getByLabel('Repite el correo');
+  const grant = dialog.getByRole('checkbox', { name: /historial de cliente-02/ });
+  const verifyPrivacy = async () => {
+    assert.ok(!hasRecipient(page.url()));
+    assert.ok(
+      await page.evaluate(
+        (value) =>
+          !document.body.textContent.includes(value) &&
+          !Array.from(document.querySelectorAll('input')).some((input) => input.value.includes(value)) &&
+          !localStorage.length &&
+          !sessionStorage.length,
+        recipient,
+      ),
+    );
+  };
+  const prepareLink = async () => {
+    await click('Vincular correo');
+    await email.fill(recipient);
+    await repeat.fill(recipient);
+    await grant.check();
+  };
+  const checkLinked = async () => {
+    await button('Desvincular correo').waitFor();
+    assert.equal(await button('Vincular correo').count(), 0);
+    assert.ok(await panel.getByText('Correo vinculado', { exact: true }).isVisible());
+    await verifyPrivacy();
+    await fits();
   };
 
   await page.goto(origin + '/board?project=' + site.id);
@@ -203,26 +278,121 @@ async function exercise(context, width) {
   assert.equal(await page.evaluate(() => window.copiedLength), 44);
   await click('Ocultar código');
   assert.equal(await code.count(), 0);
+  assert.equal(await button('Vincular correo').count(), 0);
+  assert.equal(await panel.locator('a').count(), 0);
+  portal = true;
+  expired = true;
+  const reload = () => page.getByRole('button', { name: 'Actualizar', exact: true }).click();
+  await reload();
+  await panel.getByText('Vencido', { exact: true }).waitFor();
+  assert.equal(await button('Vincular correo').count(), 0);
+  expired = false;
+  closed = true;
+  await reload();
+  await panel.getByText(/Terminó el plazo/).waitFor();
+  await checkBlocked();
+  closed = false;
+  await reload();
+  await button('Vincular correo').waitFor();
+  assert.equal(await panel.locator('a').getAttribute('href'), origin + '/portal');
+  await click('Copiar enlace del portal');
+  assert.ok(await page.evaluate(() => window.copiedPortal));
+  await click('Vincular correo');
+  await email.fill('invalid..mail@example.invalid');
+  await repeat.fill('invalid..mail@example.invalid');
+  await grant.check();
+  await click('Confirmar vínculo');
+  assert.ok(await email.evaluate((input) => !input.validity.valid));
+  const dismissed = await repeat.elementHandle();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.ok(await dismissed.evaluate((input) => !input.value));
+  await prepareLink();
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  assert.ok(
+    await dialog.evaluate(
+      (el) =>
+        el.querySelector('form').getBoundingClientRect().top -
+          el.querySelector('h2').getBoundingClientRect().bottom <
+        48,
+    ),
+    'The dialog should fit the form instead of stretching to fill the screen',
+  );
+  await fits();
+  await repeat.fill('otra@example.invalid');
+  assert.ok(!(await grant.isChecked()));
+  await grant.check();
+  await click('Confirmar vínculo');
+  assert.ok(await repeat.evaluate((input) => !input.validity.valid));
+  await repeat.fill(recipient);
+  await click('Confirmar vínculo');
+  assert.ok(await grant.evaluate((input) => !input.validity.valid));
+  const cancelled = await email.elementHandle();
+  await click('Cancelar');
+  await dialog.waitFor({ state: 'detached' });
+  assert.ok(await cancelled.evaluate((input) => !input.value));
+  assert.equal(portalRequests, 0);
+  await verifyPrivacy();
+  await prepareLink();
+  await click('Confirmar vínculo');
+  await panel.getByText(/No se pudo cambiar el vínculo/).waitFor();
+  await verifyPrivacy();
+  await prepareLink();
+  const submitted = await repeat.elementHandle();
+  try {
+    await click('Confirmar vínculo');
+    await dialog.getByText('Guardando el acceso al portal…').waitFor();
+    assert.ok(await submitted.evaluate((input) => !input.value));
+    assert.equal(await button('Confirmar vínculo').count(), 0);
+    await verifyPrivacy();
+  } finally {
+    pendingLink.resolve();
+  }
+  await checkLinked();
+  assert.equal(portalRequests, 2);
+  assert.ok(await button('Invitar por correo').isVisible());
   await click('Configuración');
   await click('Pausar sitio');
   await button('Habilitar sitio').waitFor();
   assert.equal(await panel.locator('a').count(), 0);
   await click('Clientes');
   await checkBlocked();
+  await checkLinked();
+  await click('Desvincular correo');
+  await click('Cancelar');
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(portalRequests, 2);
+  await click('Desvincular correo');
+  await click('Confirmar desvinculación');
+  await panel.getByText('Correo desvinculado de cliente-02.').waitFor();
+  assert.equal(portalRequests, 3);
+  await checkBlocked();
   assert.ok(await button('Revocar').isVisible());
   await click('Configuración');
   await click('Habilitar sitio');
   await button('Pausar sitio').waitFor();
   await click('Clientes');
+  await prepareLink();
+  await click('Confirmar vínculo');
+  await checkLinked();
   const before = issued;
   await click('Renovar');
   await checkCode();
   assert.ok(issued !== before);
+  assert.equal(removalWarnings, 1);
+  await click('Ocultar código');
+  await prepareLink();
+  await click('Confirmar vínculo');
+  await checkLinked();
   await click('Revocar');
   await panel.getByText('Revocado', { exact: true }).waitFor();
   assert.equal(await code.count(), 0);
   assert.ok(confirmations >= 3);
-  assert.equal(rosterOf(site.id).version, 3);
+  assert.equal(rosterOf(site.id).version, 7);
+  assert.equal(removalWarnings, 2);
+  assert.equal(portalRequests, 5);
+  assert.equal(await button('Vincular correo').count(), 0);
+  assert.equal(await button('Desvincular correo').count(), 0);
 
   await click('+ Agregar sitio');
   await fits();
@@ -248,7 +418,7 @@ const browser = process.argv.includes('--webkit')
 try {
   for (const width of [1440, 740, 390, 320]) {
     const context = await browser.newContext({
-      viewport: { width, height: 860 },
+      viewport: { width, height: width === 320 ? 568 : 860 },
       hasTouch: width < 600,
       isMobile: width < 600,
       serviceWorkers: 'block',

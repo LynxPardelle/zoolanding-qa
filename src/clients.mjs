@@ -8,7 +8,16 @@ const uuid4 = (value) =>
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
 const subject = (value) =>
   typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
-const rowFields = new Set(['id', 'alias', 'sub', 'active', 'expires', 'grantVersion', 'digest']);
+const rowFields = new Set([
+  'id',
+  'alias',
+  'sub',
+  'active',
+  'expires',
+  'grantVersion',
+  'digest',
+  'portalBinding',
+]);
 const invalid = 'No se pudo verificar el registro de clientes.';
 const slug = (value) =>
   typeof value === 'string' &&
@@ -48,6 +57,7 @@ function validRoster(roster) {
       !uuid4(row.id) ||
       !subject(row.sub) ||
       !uuid4(row.grantVersion) ||
+      (row.portalBinding !== undefined && !uuid4(row.portalBinding)) ||
       typeof row.active !== 'boolean' ||
       !timestamp(row.expires) ||
       !slug(row.alias) ||
@@ -68,7 +78,13 @@ export function publicClients(roster) {
   if (!roster) return [];
   ensure(validRoster(roster), invalid, 503);
   // Keep explicit revocation distinct from automatic expiry in the operator's list.
-  return roster.clients.map(({ id, alias, active, expires }) => ({ id, alias, active, expires }));
+  return roster.clients.map(({ id, alias, active, expires, portalBinding }) => ({
+    id,
+    alias,
+    active,
+    expires,
+    ...(portalBinding && { portalLinked: true }),
+  }));
 }
 
 export function lookupClient(roster, username, password) {
@@ -113,6 +129,7 @@ export function changeClient({ roster, pk, action, id, alias, days, endsAt, now 
     ensure(row, 'Cliente no disponible.', 404);
   }
   row.grantVersion = randomUUID();
+  delete row.portalBinding;
   row.active = action !== 'revoke';
   let code;
   if (row.active) {

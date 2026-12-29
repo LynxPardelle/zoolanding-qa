@@ -85,20 +85,28 @@ const statusLabels = {
 };
 export function noticeMessage(origin, { email, kind, code, scope, domain, project, id, status }) {
   const portal = new URL(origin);
+  const signIn = kind === 'portal';
   ensure(
     origin === portal.origin &&
       portal.protocol === 'https:' &&
       portal.hostname.startsWith('qa-test.') &&
       domainName(portal.hostname) &&
       !portal.port &&
-      domainName(domain) &&
+      (signIn ? scope === 'client' : domainName(domain)) &&
       usableAddress(email),
   );
   ensure(['team', 'client'].includes(scope));
   const team = scope === 'team',
     verification = kind === 'verify';
   let heading, body, link;
-  if (verification) {
+  if (signIn) {
+    ensure(typeof code === 'string' && /^\d{8}$/.test(code));
+    heading = 'Tu código para entrar al portal de clientes';
+    body =
+      'Escribe ' +
+      code +
+      ' en la ventana donde lo solicitaste. El código sirve una sola vez y dura hasta 10 minutos. No lo compartas. Si no pediste entrar, ignora este mensaje.';
+  } else if (verification) {
     ensure(typeof code === 'string' && /^\d{8}$/.test(code));
     heading = 'Confirma tus avisos por correo';
     body =
@@ -139,9 +147,11 @@ export function noticeMessage(origin, { email, kind, code, scope, domain, projec
       '. Entra al portal para consultar el reporte y la conversación. Si tu sesión terminó, usa tu acceso habitual.';
     link = origin + (team ? '/board' : '/report') + '?project=' + project + '#ticket=' + id;
   }
-  const footer = verification
-    ? 'ZooBeriah QA · Verificación de correo'
-    : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
+  const footer = signIn
+    ? 'ZooBeriah QA · Acceso al portal de clientes'
+    : verification
+      ? 'ZooBeriah QA · Verificación de correo'
+      : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
   const html =
     '<html lang="es"><body style="background:#f3f6f3;color:#132e32;padding:20px;font:16px/1.55 Arial,sans-serif"><div style="background:white;padding:24px;border-radius:14px;max-width:510px;margin:auto"><strong style="color:#00645a">ZooBeriah · QA</strong><h1 style="font-size:24px;line-height:1.2">' +
     heading +

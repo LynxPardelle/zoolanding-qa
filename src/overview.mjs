@@ -13,7 +13,7 @@ function safeLabel(text) {
   );
 }
 
-function ticketSummary(ticket) {
+export function ticketSummary(ticket) {
   const { id, status, impact, updatedAt, roundId } = ticket;
   // Older board rows have a more permissive shape. Never send arbitrary strings as metadata.
   valid(['new', 'doing', 'blocked', 'verify', 'awaiting', 'done'].includes(status));
