@@ -597,8 +597,11 @@ function reports() {
     item.id = 'report-' + t.id;
     item.tabIndex = -1;
     item.append(
-      el('strong', t.id + ' · ' + statusLabel(t)),
-      ...(state.rounds ? [el('small', roundLabel(t), 'by')] : []),
+      ...(state.rounds ? [el('small', roundLabel(t), 'report-round')] : []),
+      el(
+        'strong',
+        t.id + ' · ' + (t.status === 'done' && t.roundId !== undefined ? 'Finalizado' : states[t.status]),
+      ),
       el('p', context(t), 'origin'),
       ...pinSummary(t),
       ...showAttachment(t),

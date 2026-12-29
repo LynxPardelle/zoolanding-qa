@@ -148,6 +148,9 @@ async function exercise(width) {
     await enter('report', '#ticket=QA-001');
     assert.ok(await page.isHidden('#capture'));
     assert.doesNotMatch(await page.innerText('#mine'), /Nota interna|Evidencia de ensayo/);
+    const round = await page.locator('#mine .report-round').boundingBox();
+    const heading = await page.locator('#mine article > strong').first().boundingBox();
+    assert.ok(heading.y >= round.y + round.height - 1);
     const link = new URL(await page.locator('.qa-decision a').getAttribute('href'));
     assert.equal(link.origin, landingOrigin);
     assert.equal(link.searchParams.get('draftDomain'), site.domain);
