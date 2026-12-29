@@ -20,7 +20,7 @@ The QA service owns the private backlog. Confirmed proposals from an authorized 
 Use Node 24. Run `npm ci`, `npm test` and `npm run build`. The browser trial uses synthetic identities, isolated AWS development resources and a trusted local gateway. Read the operational boundary before launching it.
 
 - [Review all projects and prioritize tasks in TEST](docs/overview.md)
-- [Link a client mailbox and review multiple projects in TEST](docs/client-portal.md)
+- [Link a client mailbox, report changes and review projects in TEST](docs/client-portal.md)
 - [Manage landing pages and client access in a browser](docs/administration.md)
 - [Invite reviewers by email and pinpoint a change](docs/invitations.md)
 - [Attach annotated screenshots and opt into follow-up emails](docs/follow-up.md)

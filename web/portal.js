@@ -29,6 +29,7 @@ const statuses = {
   done: 'Finalizado',
 };
 let session, detail, selected, challenge, expiry, pending;
+let refreshRequested = false;
 let view = 'projects';
 
 function el(tag, text, css) {
@@ -124,6 +125,7 @@ async function run(action) {
     if (pending === task) {
       pending = undefined;
       busy(false);
+      refreshReports();
     }
   }
 }
@@ -131,6 +133,7 @@ async function run(action) {
 function reset(message = '') {
   pending?.abort();
   pending = session = detail = selected = challenge = undefined;
+  refreshRequested = false;
   view = 'projects';
   clearTimeout(expiry);
   workspace.replaceChildren();
@@ -165,10 +168,21 @@ function canNavigate() {
   return false;
 }
 
-async function home() {
+// The private portal can only open an owned ticket already visible to this session.
+// Consume the public aliases once. Never carry them into a new login or a different account.
+function takeTicket() {
+  if (!location.hash) return;
+  const match =
+    !location.search && /^#project=([a-z][a-z0-9-]{0,49})&ticket=(QA-(?!000)\d{3})$/.exec(location.hash);
+  history.replaceState(null, '', location.pathname);
+  if (match) return { project: match[1], ticket: match[2] };
+}
+
+async function home(target) {
   const data = await api('');
   if (!data.csrf || !Number.isFinite(data.expires) || !Array.isArray(data.projects))
     throw new Error('portal');
+  if (session && session.csrf !== data.csrf) target = undefined;
   if (session?.csrf !== data.csrf) view = 'projects';
   session = data;
   detail = selected = undefined;
@@ -178,14 +192,21 @@ async function home() {
   expiresAt(Math.min(session.expires, ...session.projects.map((p) => p.expires)));
   overview();
   workspace.querySelector('h1').focus();
+  if (
+    target &&
+    session.projects.some((p) => p.id === target.project && p.tickets.some((t) => t.id === target.ticket))
+  ) {
+    await project(target.project, target.ticket);
+  }
 }
 
 function start() {
+  const target = takeTicket();
   reset('Consultando tu sesión…');
   login.hidden = true;
   run(async () => {
     try {
-      await home();
+      await home(target);
     } catch (e) {
       if ([401, 403].includes(e.status)) reset();
       else throw e;
@@ -252,7 +273,31 @@ byId('logout').onclick = () => {
 byId('refresh').onclick = () => {
   if (canNavigate()) run(() => (detail ? project(detail.project, selected) : home()));
 };
-if (channel) channel.onmessage = start;
+function refreshReports() {
+  // A rejected/uncertain write leaves a read-only copy for manual recovery.
+  if (
+    !refreshRequested ||
+    !session ||
+    pending ||
+    draft() ||
+    workspace.querySelector('dialog[open], textarea[readonly]')
+  )
+    return;
+  refreshRequested = false;
+  run(() => (detail ? project(detail.project, selected) : home()));
+}
+if (channel)
+  channel.onmessage = ({ data }) => {
+    if (data === 'change') start();
+    if (data === 'reported' && session) {
+      refreshRequested = true;
+      refreshReports();
+    }
+  };
+window.addEventListener('hashchange', () => {
+  const target = takeTicket();
+  if (session && target && !workspace.querySelector('dialog[open]') && canNavigate()) run(() => home(target));
+});
 window.addEventListener('beforeunload', (e) => {
   if (draft()) {
     e.preventDefault();
@@ -284,9 +329,11 @@ function overview() {
     ['approvals', 'Por aprobar', tickets.filter(approval).length, approval],
   ];
   const results = el('div', null, 'projects');
+  const help = el('p', 'Elige Nuevo reporte para señalar un cambio en la página o escribirlo aquí.', 'fine');
   function show(key) {
     view = key;
     const predicate = filters.find(([id]) => id === key)[3];
+    help.hidden = !!predicate || !projects.some((p) => !intakeHint(p.round));
     for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.view === key));
     results.replaceChildren();
     for (const p of projects) {
@@ -320,11 +367,7 @@ function overview() {
       : []),
     tabs,
     results,
-    el(
-      'p',
-      'Para hacer un reporte nuevo, usa el botón de QA en la página de pruebas con tu acceso al proyecto.',
-      'fine',
-    ),
+    help,
   );
 }
 
@@ -366,7 +409,10 @@ function projectCard(p, predicate) {
     if (approvals) stats.append(el('span', approvals + ' por aprobar', 'tag'));
     if (n && !questions && !approvals) stats.append(el('span', 'Sin pendientes para ti', 'fine'));
     row.append(name, stats);
-    actions.append(button('Ver reportes', () => run(() => project(p.id))));
+    actions.append(
+      button('Ver reportes', () => run(() => project(p.id))),
+      newReport(p, p.round),
+    );
   } else {
     row.append(name);
     for (const t of p.tickets.filter(predicate)) {
@@ -376,7 +422,8 @@ function projectCard(p, predicate) {
       actions.append(action);
     }
   }
-  for (const action of actions.children) action.setAttribute('aria-describedby', heading.id);
+  for (const action of actions.querySelectorAll('button'))
+    action.setAttribute('aria-describedby', heading.id);
   row.append(actions);
   return row;
 }
@@ -452,7 +499,9 @@ function showProject() {
   }
   const heading = el('h1', title);
   heading.tabIndex = -1;
-  workspace.replaceChildren(back, heading, el('p', access.domain, 'fine'), selectors);
+  const toolbar = el('div', null, 'project-tools');
+  toolbar.append(back, newReport(access, detail.rounds?.items.at(-1)));
+  workspace.replaceChildren(toolbar, heading, el('p', access.domain, 'fine'), selectors);
   const ticket = tickets.find((t) => t.id === selected);
   if (ticket) {
     const current = report(ticket);
@@ -464,17 +513,131 @@ function showProject() {
   }
 }
 
+function intakeHint(round) {
+  if (!round || round.phase === 'open') return '';
+  return round.phase === 'closed'
+    ? 'Ronda cerrada. Espera a que el equipo abra otra para reportar.'
+    : 'En revisión. Podrás reportar cuando el equipo reanude la recepción.';
+}
+
+function newReport(access, round) {
+  const hint = intakeHint(round);
+  if (hint) return el('p', hint, 'fine intake-hint');
+  return button(
+    'Nuevo reporte',
+    () => {
+      if (canNavigate()) run(() => pickPage(access));
+    },
+    'secondary',
+  );
+}
+
+async function pickPage(access) {
+  // A card can be stale. Recheck membership, intake and the catalogue at the moment it is opened.
+  const data = await api('-state?project=' + encodeURIComponent(access.id));
+  if (data.csrf !== session.csrf) return home();
+  if (
+    data.project !== access.id ||
+    !/^[a-z][a-z0-9-]{0,49}$/.test(access.id) ||
+    data.stage !== 'testing' ||
+    document.documentElement.dataset.stage !== 'testing'
+  )
+    throw new Error('project');
+  const deadline = Math.min(access.expires, data.expires, session.expires);
+  if (!(deadline > Date.now())) throw Object.assign(new Error('expired'), { status: 410 });
+  const hint = intakeHint(data.rounds?.items.at(-1));
+  if (hint) {
+    await home();
+    notice.textContent = hint;
+    return;
+  }
+  const pages = data.pages.filter((p) => p.id !== 'intake' && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(p.id));
+  if (!pages.length)
+    return problem('Este proyecto aún no tiene páginas disponibles. Consulta con el equipo.');
+  expiresAt(Math.min(deadline, ...session.projects.map((p) => p.expires)));
+  const dialog = el('dialog', null, 'report-start');
+  dialog.setAttribute('aria-labelledby', 'start-title');
+  const title = el('h2', 'Nuevo reporte');
+  title.id = 'start-title';
+  const paths = el('div', null, 'report-paths');
+  const pageSelector = choice(
+    'page-choice',
+    'Página',
+    pages.map((p) => [p.id, p.title + ' · ' + p.path]),
+    pages[0].id,
+    choose,
+  );
+  const select = pageSelector.querySelector('select');
+  function choose(id) {
+    const page = pages.find((p) => p.id === id);
+    if (!page) return;
+    select.value = id;
+    paths.replaceChildren();
+    const url = data.reviewSite?.domain === access.domain && landingUrl(data.reviewSite, page, data.stage);
+    if (url) {
+      const link = el('a', 'Señalar en la página');
+      link.href = url.href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.referrerPolicy = 'no-referrer';
+      link.onclick = () => dialog.close();
+      link.setAttribute('aria-label', 'Señalar en la página');
+      link.setAttribute('aria-describedby', 'point-help');
+      const help = el(
+        'p',
+        'Se abre otra pestaña. Pulsa Solicitar cambio, elige Señalar en la página y toca el elemento que quieres cambiar.',
+        'fine',
+      );
+      help.id = 'point-help';
+      paths.append(link, help);
+    } else {
+      paths.append(
+        el(
+          'p',
+          'La vista de esta página no está disponible. Puedes describir el cambio por escrito.',
+          'fine',
+        ),
+      );
+    }
+    const direct = el('a', 'Escribir reporte', 'write-report');
+    const form = new URL('/report', location.origin);
+    form.search = new URLSearchParams({
+      project: access.id,
+      page: id,
+      target: 'page',
+      width: String(Math.max(200, Math.min(10000, innerWidth))),
+    });
+    form.hash = 'portal';
+    direct.href = form.href;
+    direct.referrerPolicy = 'no-referrer';
+    paths.append(direct, el('p', 'Elige un elemento y describe el cambio sin abrir la página.', 'fine'));
+  }
+  choose(pages[0].id);
+  dialog.append(
+    el('small', access.title),
+    title,
+    el('p', access.domain, 'fine'),
+    pageSelector,
+    paths,
+    button('Cancelar', () => dialog.close(), 'secondary'),
+  );
+  dialog.onclose = () => {
+    dialog.remove();
+    refreshReports();
+  };
+  workspace.append(dialog);
+  dialog.showModal();
+}
+
 // Resolve only against the live TEST catalogue. No invitation or portal state travels to the landing.
-function reviewUrl(site, page, ticket) {
+function landingUrl(site, page, stage) {
   if (
     document.documentElement.dataset.stage !== 'testing' ||
-    detail.stage !== 'testing' ||
+    stage !== 'testing' ||
     !page ||
     !site ||
     !/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}$/.test(site.domain) ||
-    !(page.path === '/' || /^(?:\/[a-z][a-z0-9-]*)+$/.test(page.path)) ||
-    !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(ticket.target) ||
-    (ticket.target !== 'page' && !page.targets.some((t) => t.id === ticket.target))
+    !(page.path === '/' || /^(?:\/[a-z][a-z0-9-]*)+$/.test(page.path))
   )
     return;
   let url;
@@ -486,6 +649,17 @@ function reviewUrl(site, page, ticket) {
   if (url.protocol !== 'https:' || url.origin !== site.origin || url.port) return;
   url.pathname = page.path;
   url.search = new URLSearchParams({ draftDomain: site.domain, qa: 'send' });
+  return url;
+}
+
+function reviewUrl(site, page, ticket) {
+  const url = landingUrl(site, page, detail.stage);
+  if (
+    !url ||
+    !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(ticket.target) ||
+    (ticket.target !== 'page' && !page.targets.some((t) => t.id === ticket.target))
+  )
+    return;
   const pin = [ticket.pinX, ticket.pinY, ticket.pinWidth, ticket.pinHeight];
   if (pin.every((v, i) => Number.isInteger(v) && v >= (i < 2 ? 0 : 1) && v <= (i === 3 ? 200000 : 10000))) {
     url.hash = 'pin=' + [ticket.target, ...pin].join(',');

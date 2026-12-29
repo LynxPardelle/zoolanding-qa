@@ -491,3 +491,12 @@ body:has(dialog[open]) {
 .project-home:hover {
   color: #044d48;
 }
+
+#report-access button {
+  margin-top: 12px;
+}
+#receipt .project-home {
+  display: flex;
+  width: fit-content;
+  padding: 4px 0;
+}
