@@ -1,3 +1,4 @@
+import { overview } from './overview.mjs';
 import { preferences, deliver } from './alerts.mjs';
 import { sanitizeShot } from './screenshot.mjs';
 import { changeRound, roundView, intakeRound, writable } from './rounds.mjs';
@@ -61,7 +62,12 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           };
         return await publicLanding(store, registry, headers, query, cookies);
       }
-      const read = method === 'GET' && path === '/api/state';
+      const aggregate = path === '/api/overview';
+      if (aggregate) {
+        ensure(method === 'GET', denied, 405);
+        ensure(testing && registry && (!headers.origin || headers.origin === origin), denied, 403);
+      }
+      const read = method === 'GET' && (path === '/api/state' || aggregate);
       ensure(read || method === 'POST', denied, 405);
       if (!read) {
         ensure(
@@ -101,7 +107,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         return json({ target: result.target }, cookie(result.key, result.seconds));
       }
       const { project, ...input } = body;
-      const site = registry?.projects.find((p) => p.id === project);
+      const site = registry?.projects.find((p) => p?.id === project);
       const cat = registry ? site && compiled(site) : resolveProject(project, stage);
       ensure(cat, denied, 403);
       const { pk, pages } = cat;
@@ -226,6 +232,61 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           unavailable,
           403,
         );
+      }
+      if (aggregate) {
+        ensure(manager && !session.invitation, denied, 403);
+        await store.limit('OVERVIEW#' + hash(sub), 12);
+        const projects = await overview({ store, registry, now: now() });
+        // A multi-project read may outlive a session, permission change or project deadline.
+        if (permanent) ensure((await auth.current(session.username)) === sub, denied, 403);
+        const [latest, still, sites] = await Promise.all([
+          store.get(grant),
+          store.get(sessionKey),
+          store.get(REGISTRY),
+        ]);
+        const timestamp = now();
+        ensure(
+          still &&
+            still.manager === true &&
+            still.sub === sub &&
+            still.role === role &&
+            still.csrf === session.csrf &&
+            still.grantVersion === session.grantVersion &&
+            still.ttl === session.ttl &&
+            still.ttl > timestamp &&
+            still.permanent === session.permanent &&
+            still.username === session.username &&
+            !still.invitation,
+          denied,
+          401,
+        );
+        ensure(
+          latest?.manageLandings === true &&
+            latest.role === role &&
+            latest.grantVersion === session.grantVersion &&
+            (permanent ? permanentAdmin(latest, stage, sub, session.username) : authorized(latest, stage)),
+          denied,
+          403,
+        );
+        ensure(
+          sites && sites.version === registry.version,
+          'La lista de proyectos cambió. Pulsa Actualizar.',
+          409,
+        );
+        for (const row of projects)
+          if (row.endsAt !== null && row.endsAt <= timestamp) {
+            row.tickets = [];
+            row.round = null;
+          }
+        return json({
+          stage,
+          role,
+          project,
+          csrf: session.csrf,
+          now: timestamp,
+          expires: Math.min(still.ttl, permanent ? Infinity : latest.ttl) * 1000,
+          projects,
+        });
       }
       const isAdminAction = [
         '/api/invite',

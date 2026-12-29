@@ -477,3 +477,17 @@ body:has(dialog[open]) {
     margin-bottom: 5px;
   }
 }
+
+.project-home {
+  display: inline-flex;
+  align-items: center;
+  color: var(--green);
+  font-weight: 650;
+  font-size: 14px;
+  min-height: 44px;
+  padding: 6px;
+  text-underline-offset: 4px;
+}
+.project-home:hover {
+  color: #044d48;
+}

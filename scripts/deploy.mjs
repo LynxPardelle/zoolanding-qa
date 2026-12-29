@@ -49,7 +49,18 @@ try {
     '/screenshot.css',
     '/admin.js',
     '/admin.css',
-    ...(stage === 'testing' ? ['/invite', '/invite.js'] : []),
+    ...(stage === 'testing'
+      ? [
+          '/invite',
+          '/invite.js',
+          '/projects',
+          '/overview.js',
+          '/overview.css',
+          '/queue.js',
+          '/queue.css',
+          '/api/overview?project=zooberiah',
+        ]
+      : []),
     '/qa.css',
     '/api/state?project=zooberiah',
   ]) {

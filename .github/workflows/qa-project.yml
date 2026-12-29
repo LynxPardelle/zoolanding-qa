@@ -53,4 +53,6 @@ jobs:
           node test/rounds-browser.mjs
           node test/decision-browser.mjs
           node test/review-browser.mjs
+          node test/queue-browser.mjs
+          node test/overview-browser.mjs
           npm audit --omit=dev --audit-level=high
