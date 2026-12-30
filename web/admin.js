@@ -298,6 +298,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     ['settings', 'Configuración'],
     ['clients', 'Clientes'],
     ['new', '+ Agregar sitio'],
+    ['application', 'Conectar aplicación'],
   ]) {
     const button = action(label, () => show(ui.mode === mode ? '' : mode));
     button.setAttribute('aria-controls', panel.id);
@@ -306,11 +307,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
   const ui = { root, project, show, reveal, tell, mode: '', selected };
   mounted?.root.replaceChildren();
   mounted = ui;
-  root.replaceChildren(
-    group('ad-bar', indicators, group('ad-tools', ...buttons.values())),
-    feedback,
-    panel,
-  );
+  root.replaceChildren(group('ad-bar', indicators, group('ad-tools', ...buttons.values())), feedback, panel);
   show(initialMode || previous);
 
   function tell(text, reveal = false) {
@@ -326,6 +323,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     for (const [key, button] of buttons) button.setAttribute('aria-expanded', String(key === mode));
     if (mode === 'settings') settings();
     if (mode === 'new') siteEditor(true);
+    if (mode === 'application') applicationEditor();
     if (mode === 'clients') clients();
   }
   async function copy(node, done) {
@@ -350,7 +348,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
       tell('');
       const result = await api('configure', { config: JSON.stringify(config) });
       if (!active()) return;
-      if (!config.id) return switchProject(result.project);
+      if (!config.id || (config.application && !config.version)) return switchProject(result.project);
       await load();
       if (!active()) return;
       mounted.show('settings', pageId);
@@ -447,6 +445,63 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     );
     panel.replaceChildren(editor);
   }
+  function applicationEditor() {
+    const area = el('textarea');
+    area.rows = 8;
+    area.required = true;
+    area.maxLength = 100000;
+    area.spellcheck = false;
+    area.setAttribute('aria-label', 'Catálogo de la aplicación');
+    area.oninput = () => area.setCustomValidity('');
+    const editor = form('Conectar aplicación', () => {
+      let app;
+      try {
+        app = JSON.parse(area.value);
+      } catch {}
+      if (
+        !app ||
+        Object.keys(app).sort().join(',') !== 'domain,id,pages,title' ||
+        !Array.isArray(app.pages) ||
+        !app.pages.length ||
+        typeof app.domain !== 'string' ||
+        !app.domain.startsWith('test.') ||
+        typeof app.title !== 'string' ||
+        !publicName(app.title) ||
+        typeof app.id !== 'string' ||
+        !/^[a-z][a-z0-9-]{0,49}$/.test(app.id) ||
+        app.pages.some((p) => !p || !publicPath(p.path) || !Array.isArray(p.controls))
+      ) {
+        return invalid(area, 'Revisa el catálogo JSON, el nombre, las rutas y el dominio test.');
+      }
+      if (admin.projects.some((s) => s.id === app.id || s.domain === app.domain))
+        return invalid(area, 'Ese alias o dominio ya está registrado.');
+      if (
+        window.confirm(
+          '¿Registrar ' +
+            app.title +
+            ' en ' +
+            app.domain +
+            ' con ' +
+            app.pages.length +
+            ' páginas? Empezará en pausa.',
+        )
+      )
+        save({ ...app, application: true, enabled: false, version: 0 });
+    });
+    editor.append(
+      el('h2', 'Conectar aplicación'),
+      help(
+        'Pega el catálogo generado por el paquete de QA. Incluye solo el alias, el título, el dominio de pruebas y las páginas autorizadas. Nunca pegues claves ni datos de usuarios.',
+      ),
+      area,
+      group(
+        'ad-actions',
+        submit('Registrar en pausa'),
+        action('Cancelar', () => show('')),
+      ),
+    );
+    panel.replaceChildren(editor);
+  }
   function settings() {
     const editor = group('ad-editor');
     const detect = discoveryButton(null, {
@@ -475,7 +530,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
         group('ad-stack', el('h2', site.title), help(site.domain)),
         group(
           'ad-actions',
-          detect,
+          ...(site.application ? [] : [detect]),
           action('Editar sitio', () => siteEditor(false)),
           toggle,
         ),
@@ -485,9 +540,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     const pageButtons = [];
     function edit(page) {
       ui.selected = page?.id;
-      pageButtons.forEach((button, i) =>
-        button.setAttribute('aria-pressed', String(site.pages[i] === page)),
-      );
+      pageButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(site.pages[i] === page)));
       editor.replaceChildren();
       pageEditor(editor, page);
     }
@@ -499,12 +552,16 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     }
     const add = action('+ Agregar página', () => edit());
     add.disabled = site.pages.length >= 25;
-    list.append(add);
+    if (!site.application) list.append(add);
     panel.append(group('ad-columns', list, editor));
     edit(site.pages.find((p) => p.id === ui.selected) || site.pages[0]);
   }
   function pageEditor(editor, page) {
-    const url = page && landingLink(admin.landingOrigin, site.domain, page.path);
+    const url =
+      page &&
+      (site.application
+        ? 'https://' + site.domain + page.path + '?qa=send'
+        : landingLink(admin.landingOrigin, site.domain, page.path));
     if (url && site.enabled) {
       const link = el('a', url);
       Object.assign(link, { href: url, target: '_blank', rel: 'noopener noreferrer' });
@@ -517,6 +574,13 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
           ),
         ),
       );
+    }
+    if (site.application) {
+      editor.append(
+        help('El paquete de la aplicación define los elementos de esta página.'),
+        ...page.controls.map((c) => el('p', c.label)),
+      );
+      return;
     }
     const title = field('Nombre de página', 'pageTitle', page?.title, { placeholder: 'Servicios' });
     const path = field('Ruta pública', 'path', page?.path, {
@@ -640,7 +704,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     return (
       (portal
         ? admin.portal === true && row?.portalLinked === true
-        : admin.invitations === true && site.pages.length > 0) &&
+        : !site.application && admin.invitations === true && site.pages.length > 0) &&
       site.enabled &&
       row?.active === true &&
       Math.min(row.expires, admin.endsAt ?? Infinity) > Math.floor(Date.now() / 1000) + 60
@@ -767,8 +831,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     const confirm = action(portal ? 'Confirmar envío al portal' : 'Confirmar envío', send, '');
     const editor = form('Invitación por correo', () => {
       if (email.readOnly) return;
-      if (!validRecipient(email.value))
-        return invalid(email, 'Indica una sola dirección de correo válida.');
+      if (!validRecipient(email.value)) return invalid(email, 'Indica una sola dirección de correo válida.');
       email.readOnly = page.disabled = true;
       recipient.wrap.hidden = pageLabel.hidden = true;
       // A disabled input can truncate the recipient or route on small screens.
@@ -969,10 +1032,10 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
         !window.confirm(
           (actionName === 'renew'
             ? '¿Generar un código nuevo para ' +
-                row.alias +
-                ' por ' +
-                body.days +
-                ' días? El anterior dejará de funcionar.'
+              row.alias +
+              ' por ' +
+              body.days +
+              ' días? El anterior dejará de funcionar.'
             : '¿Revocar el acceso de ' + row.alias + '? Su código dejará de funcionar.') +
             (row.portalLinked === true ? ' También se desvinculará el correo del portal.' : ''),
         )

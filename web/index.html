@@ -227,8 +227,10 @@
             placeholder="Explica qué cambió y cómo comprobarlo. Evita datos privados y enlaces."
           ></textarea>
         </label>
-        <button>Guardar tarea</button>
+        <div id="proposal-shot" hidden></div>
+        <button type="submit">Guardar tarea</button>
       </form>
+      <section id="proposal-preview" hidden aria-label="Vista previa para el cliente"></section>
       <p id="issue" role="alert"></p>
     </dialog>
   </body>

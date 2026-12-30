@@ -1,0 +1,129 @@
+.views.with-inbox {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.with-inbox [data-view='inbox'] strong {
+  font-variant-numeric: tabular-nums;
+}
+.inbox {
+  min-width: 0;
+  padding: clamp(16px, 3vw, 28px);
+  border-radius: 16px;
+  background: white;
+  border: 1px solid var(--edge);
+}
+.inbox h2 {
+  margin: 0 0 4px;
+}
+.inbox p {
+  margin: 0;
+}
+.inbox-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+  margin: 20px 0 14px;
+}
+.inbox .inbox-count {
+  font-size: 14px;
+  color: var(--quiet);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.inbox ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.inbox li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 190px;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 0;
+  border-top: 1px solid var(--edge);
+}
+.inbox li:last-child {
+  padding-bottom: 0;
+}
+.inbox ol + div:not(:empty) {
+  margin-top: 18px;
+}
+.inbox-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  color: var(--quiet);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.inbox-meta span {
+  font-weight: 700;
+}
+.inbox-badge {
+  padding: 2px 9px;
+  border-radius: 16px;
+  font-size: 13px;
+  color: #054e45;
+  background: #d2f5e3;
+}
+.inbox-badge::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  background: var(--green);
+  border-radius: 50%;
+  vertical-align: 2px;
+}
+.inbox h3 {
+  margin: 6px 0;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.inbox li[data-read='true'] h3 {
+  font-weight: 550;
+}
+.inbox-actions button {
+  font-size: 15px;
+  padding: 9px 12px;
+}
+.inbox-toggle {
+  background: transparent;
+  color: var(--green);
+}
+.inbox-toggle:hover {
+  background: #e7f1ed;
+}
+.inbox [data-read='true'] .inbox-open {
+  background: white;
+  border: 1px solid var(--green);
+  color: var(--green);
+}
+.inbox [data-read='true'] .inbox-open:hover {
+  background: #e7f1ed;
+}
+@media (max-width: 980px) {
+  .views.with-inbox {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 620px) {
+  .inbox-filters,
+  .inbox li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inbox li {
+    padding: 15px 0;
+  }
+  .inbox-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .inbox-actions button {
+    flex: 1 1 auto;
+    width: auto;
+  }
+}

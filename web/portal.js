@@ -1,4 +1,5 @@
 import { decisionPanel } from './decision.js';
+import { inboxState, mountInbox, trackable, toggleLabel } from './inbox.js';
 import { mapPages, mountMap } from './map.js';
 import { previewShot } from './screenshot.js';
 
@@ -33,6 +34,7 @@ let session, detail, selected, challenge, expiry, pending;
 let map;
 let refreshRequested = false;
 let view = 'projects';
+let inbox = inboxState();
 
 function closeMap() {
   map?.destroy();
@@ -112,6 +114,7 @@ async function run(action) {
       workspace.replaceChildren();
       detail = selected = undefined;
       session.projects = [];
+      inbox = inboxState();
       problem('Este proyecto ya no está disponible. Actualiza para consultar tus otros proyectos.');
       return;
     }
@@ -144,6 +147,7 @@ function reset(message = '') {
   pending = session = detail = selected = challenge = undefined;
   refreshRequested = false;
   view = 'projects';
+  inbox = inboxState();
   clearTimeout(expiry);
   workspace.replaceChildren();
   workspace.hidden = byId('controls').hidden = byId('retry').hidden = byId('verify').hidden = true;
@@ -192,7 +196,10 @@ async function home(target) {
   if (!data.csrf || !Number.isFinite(data.expires) || !Array.isArray(data.projects))
     throw new Error('portal');
   if (session && session.csrf !== data.csrf) target = undefined;
-  if (session?.csrf !== data.csrf) view = 'projects';
+  if (session?.csrf !== data.csrf) {
+    view = 'projects';
+    inbox = inboxState();
+  }
   closeMap();
   session = data;
   detail = selected = undefined;
@@ -326,6 +333,46 @@ const count = (n, name, plural = name + 's') => n + ' ' + (n === 1 ? name : plur
 const waiting = (ticket) => ticket.waiting;
 const approval = (ticket) => ticket.status === 'awaiting';
 
+// A read receipt belongs to a specific report revision. Do not acknowledge a
+// newer version, a withdrawn project or a different account during navigation.
+async function markRead(project, ticket) {
+  const owner = pending;
+  const read = !ticket.read;
+  try {
+    await api('-read', { project, id: ticket.id, revision: ticket.revision, read });
+  } catch (e) {
+    if ([401, 403, 410, 429].includes(e.status)) throw e;
+    if (pending === owner && session) {
+      problem(
+        e.status === 409
+          ? 'El reporte cambió. Actualiza las notificaciones para ver la última versión.'
+          : 'No pudimos confirmar el estado de lectura. Actualiza las notificaciones para comprobarlo.',
+      );
+    }
+    return false;
+  }
+  ticket.read = read;
+  notice.textContent = read ? 'Notificación marcada como leída.' : 'Notificación marcada como no leída.';
+  return true;
+}
+
+function openNotification(id, ticket) {
+  run(async () => {
+    const current = session;
+    await project(id, ticket.id);
+    if (session !== current || detail?.project !== id || selected !== ticket.id || ticket.read) return;
+    const full = detail.tickets.find((t) => t.id === ticket.id);
+    if (full?.revision !== ticket.revision) {
+      notice.textContent = 'Esta notificación cambió. Abrimos la versión más reciente del reporte.';
+      return;
+    }
+    if (await markRead(id, ticket)) {
+      const toggle = byId('report-read');
+      if (toggle) toggle.textContent = toggleLabel(ticket);
+    }
+  });
+}
+
 function overview() {
   const projects = session.projects;
   const tickets = projects.flatMap((p) => p.tickets);
@@ -338,7 +385,19 @@ function overview() {
     ['questions', 'Por responder', tickets.filter(waiting).length, waiting],
     ['approvals', 'Por aprobar', tickets.filter(approval).length, approval],
   ];
+  const unread = () => tickets.filter((t) => trackable(t) && !t.read).length;
+  if (session.inbox === true || tickets.some(trackable)) {
+    tabs.classList.add('with-inbox');
+    filters.push(['inbox', 'Notificaciones', unread()]);
+  } else if (view === 'inbox') view = 'projects';
   const results = el('div', null, 'projects');
+  function updateCount() {
+    const tab = tabs.querySelector('[data-view="inbox"]');
+    if (!tab) return;
+    const n = unread();
+    tab.querySelector('strong').textContent = n;
+    tab.setAttribute('aria-label', 'Notificaciones · ' + n + ' sin leer');
+  }
   const help = el('p', 'Elige Nuevo reporte para señalar un cambio en la página o escribirlo aquí.', 'fine');
   function show(key) {
     view = key;
@@ -346,6 +405,21 @@ function overview() {
     help.hidden = !!predicate || !projects.some((p) => !intakeHint(p.round));
     for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.view === key));
     results.replaceChildren();
+    if (key === 'inbox') {
+      help.hidden = true;
+      mountInbox(results, session, inbox, {
+        el,
+        button,
+        date,
+        open: openNotification,
+        changed: updateCount,
+        mark: (id, ticket, done) =>
+          run(async () => {
+            if (await markRead(id, ticket)) done();
+          }),
+      });
+      return;
+    }
     for (const p of projects) {
       if (!predicate || p.tickets.some(predicate)) results.append(projectCard(p, predicate));
     }
@@ -363,11 +437,14 @@ function overview() {
       );
   }
   for (const [key, name, total] of filters) {
-    const tab = button('', () => show(key));
+    const tab = button('', () => {
+      if (canNavigate()) show(key);
+    });
     tab.dataset.view = key;
     tab.append(el('span', name), el('strong', total));
     tabs.append(tab);
   }
+  updateCount();
   show(view);
   workspace.replaceChildren(
     el('small', 'Portal de clientes · Pruebas'),
@@ -518,7 +595,7 @@ function showProject() {
   const { project: id, title, tickets } = detail;
   const access = session.projects.find((p) => p.id === id);
   const back = button(
-    '← Mis proyectos',
+    view === 'inbox' ? '← Notificaciones' : '← Mis proyectos',
     () => {
       if (canNavigate()) run(home);
     },
@@ -718,7 +795,8 @@ function landingUrl(site, page, stage) {
   }
   if (url.protocol !== 'https:' || url.origin !== site.origin || url.port) return;
   url.pathname = page.path;
-  url.search = new URLSearchParams({ draftDomain: site.domain, qa: 'send' });
+  if (site.application && site.origin !== 'https://' + site.domain) return;
+  url.search = site.application ? 'qa=send' : new URLSearchParams({ draftDomain: site.domain, qa: 'send' });
   return url;
 }
 
@@ -730,6 +808,7 @@ function reviewUrl(site, page, ticket) {
     (ticket.target !== 'page' && !page.targets.some((t) => t.id === ticket.target))
   )
     return;
+  if (site.application) return url.href;
   const pin = [ticket.pinX, ticket.pinY, ticket.pinWidth, ticket.pinHeight];
   if (pin.every((v, i) => Number.isInteger(v) && v >= (i < 2 ? 0 : 1) && v <= (i === 3 ? 200000 : 10000))) {
     url.hash = 'pin=' + [ticket.target, ...pin].join(',');
@@ -848,6 +927,21 @@ function report(ticket) {
     el('p', ticket.expected),
   );
   if (ticket.actual) article.append(el('strong', 'Situación original'), el('p', ticket.actual));
+  if (view === 'inbox' && !map) {
+    const summary = session.projects.find((p) => p.id === id)?.tickets.find((t) => t.id === ticket.id);
+    if (summary && trackable(summary) && summary.revision === ticket.revision) {
+      const toggle = button(
+        toggleLabel(summary),
+        () =>
+          run(async () => {
+            if (await markRead(id, summary)) toggle.textContent = toggleLabel(summary);
+          }),
+        'secondary',
+      );
+      toggle.id = 'report-read';
+      article.append(toggle);
+    }
+  }
   if (url && ticket.status !== 'awaiting') {
     const link = el('a', 'Ver en la página ↗');
     link.target = '_blank';
@@ -856,7 +950,18 @@ function report(ticket) {
     link.setAttribute('aria-label', 'Ver en la página (abre otra pestaña)');
     article.append(link);
   }
-  if (ticket.hasScreenshot) article.append(attachment(id, ticket.id));
+  if (detail.comparison === true && ticket.hasAfterScreenshot) {
+    const box = el('div', null, 'capture');
+    article.append(box);
+    import('./compare.js')
+      .then(({ mountComparison }) => {
+        if (box.isConnected)
+          mountComparison(box, ticket, run, (body) => api('-screenshot', { project: id, ...body }));
+      })
+      .catch(() => {
+        box.textContent = 'No se pudo cargar la comparación. Actualiza el portal.';
+      });
+  } else if (ticket.hasScreenshot) article.append(attachment(id, ticket.id));
   if (ticket.clarifications?.length) {
     const thread = el('section', null, 'conversation');
     thread.append(el('h3', 'Conversación'));

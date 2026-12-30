@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { compileProjects, resolveProject } from './catalog.mjs';
 import { ensure, exact, denied } from './validation.mjs';
@@ -36,7 +37,25 @@ export function safePath(path) {
   );
 }
 function validateSite(site) {
-  exact(site, ['id', 'title', 'domain', 'enabled', 'pages', 'version']);
+  exact(site, [
+    'id',
+    'title',
+    'domain',
+    'enabled',
+    'pages',
+    'version',
+    ...(site.application === true ? ['application'] : []),
+  ]);
+  if (site.application)
+    ensure(
+      typeof site.id === 'string' &&
+        /^[a-z][a-z0-9-]{0,49}$/.test(site.id) &&
+        !site.id.startsWith('site-') &&
+        site.id !== rootProject &&
+        typeof site.domain === 'string' &&
+        site.domain.startsWith('test.'),
+      'Usa un alias de aplicación y el dominio de pruebas test.',
+    );
   ensure(
     typeof site.id === 'string' &&
       (site.id === '' || /^[a-z][a-z0-9-]{0,49}$/.test(site.id)) &&
@@ -92,23 +111,34 @@ export function configure(registry, raw, current) {
   validateSite(site);
   const next = structuredClone(registry);
   const old = next.projects.find((p) => p.id === site.id);
-  if (site.id === '') {
+  if (site.id === '' || (site.application && !old)) {
+    if (site.application) ensure(site.enabled === false, 'Registra la aplicación en pausa.');
     ensure(site.version === 0 && next.projects.length < 100, 'Límite de proyectos o versión no válida.', 409);
     ensure(
       !next.projects.some((p) => p.domain === site.domain),
       'Este dominio ya tiene un proyecto. Selecciónalo desde el tablero.',
       409,
     );
-    site.id = 'site-' + randomUUID();
+    if (!site.application) site.id = 'site-' + randomUUID();
     site.version = 1;
     next.projects.push(site);
   } else {
-    ensure(old && old.id === current && site.domain === old.domain, denied, 403);
+    ensure(
+      old && old.id === current && site.domain === old.domain && old.application === site.application,
+      denied,
+      403,
+    );
     ensure(old.version === site.version, 'La configuración cambió. Actualiza el tablero.', 409);
     ensure(
       old.pages.every((p) => site.pages.some((q) => q.id === p.id && q.path === p.path)),
       'Conserva las rutas y alias anteriores para mantener el historial.',
     );
+    if (old.application)
+      ensure(
+        isDeepStrictEqual(old.pages, site.pages),
+        'La aplicación usa el catálogo de su paquete de QA.',
+        409,
+      );
     site.version++;
     next.projects[next.projects.indexOf(old)] = site;
   }
@@ -139,7 +169,7 @@ export async function publicLanding(store, registry, headers, query, cookies) {
   const domain = params.get('domain'),
     path = params.get('path');
   ensure(params.size === 2 && domainName(domain) && safePath(path), denied, 404);
-  const site = registry.projects.find((p) => p.domain === domain && p.enabled === true);
+  const site = registry.projects.find((p) => !p.application && p.domain === domain && p.enabled === true);
   const page = site?.pages.find((p) => p.path === path);
   ensure(page, denied, 404);
   const window = await store.get({ pk: compiled(site).pk, sk: 'PILOT_WINDOW' });

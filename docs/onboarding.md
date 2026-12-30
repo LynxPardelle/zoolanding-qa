@@ -1,5 +1,7 @@
 # Add a site or application
 
+For an independent application in TEST use the [web package and application catalog](../sdk/README.md). The testing registry is authoritative. Use the original static adapter below only for its existing integration path.
+
 For an existing ZooLandingPage TEST site, follow [dashboard administration](administration.md). Adding routes and clients there needs no code deployment. The steps below cover independent integrations and the initial static catalog.
 
 1. Select an environment, organization, public project alias, supported languages, and a small set of non-sensitive routes. Assign public page and control aliases in the project's own configuration. Never map account, authentication, payment or personal-data screens by default.
