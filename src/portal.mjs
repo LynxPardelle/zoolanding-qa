@@ -147,7 +147,7 @@ export async function portalContext(store, registry, key, session) {
       project,
       sub: link.sub,
       grantVersion: link.grantVersion,
-      portal: { address: directory.pk, version: directory.version, ttl: link.ttl },
+      portal: { address: directory.pk, version: directory.version, ttl: link.ttl, binding: link.binding },
     };
   }
   return { links, forProject, recheck };
