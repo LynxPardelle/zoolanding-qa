@@ -1,3 +1,4 @@
+import { markRead } from './inbox.mjs';
 import { invitePortal } from './portal-invite.mjs';
 import { reminderEnabled, reminderSettings } from './reminders.mjs';
 import { requestPortal, confirmPortal, validLink } from './portal-auth.mjs';
@@ -102,6 +103,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           ['/api/portal-state', '/api/state'],
           ['/api/portal-report', '/api/report'],
           ['/api/portal-reminders', '/api/reminders'],
+          ['/api/portal-read', '/api/read'],
           ['/api/portal-answer', '/api/answer'],
           ['/api/portal-decision', '/api/decision'],
           ['/api/portal-screenshot', '/api/screenshot'],
@@ -138,11 +140,15 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       const params = new URLSearchParams(query);
       if (read) ensure(portalHome ? !query : params.size === 1 && params.has('project'));
       const followup = registry?.followup === true;
-      const largeReport = followup && path === '/api/report';
+      const largeReport = followup && (path === '/api/report' || path === '/api/update');
       const body = read
         ? { project: params.get('project') }
-        : parseBody(raw, path === '/api/configure' ? 120000 : largeReport ? 340000 : 12288);
-      if (largeReport && !Object.hasOwn(body, 'screenshot'))
+        : parseBody(
+            raw,
+            path === '/api/configure' ? 120000 : largeReport ? 340000 : 12288,
+            portal && path === '/api/read',
+          );
+      if (largeReport && !Object.hasOwn(body, path === '/api/report' ? 'screenshot' : 'afterScreenshot'))
         ensure(Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
       const cookieName = portal ? portalCookie : sessionName;
       const parts = cookies.flatMap((row) => row.split(/;\s*/));
@@ -448,6 +454,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           return json(await linkPortal({ input, site, pk, window, registry, store, session, grant, audit }));
         }
         if (path === '/api/invite') {
+          ensure(!site.application, 'Utiliza la invitación al portal para esta aplicación.', 403);
           ensure(
             registry.invitations === true && send,
             'Las invitaciones por correo están desactivadas.',
@@ -458,6 +465,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           );
         }
         if (path === '/api/discover') {
+          ensure(!site.application, denied, 403);
           exact(input, Object.hasOwn(input, 'path') ? ['path'] : []);
           if (Object.hasOwn(input, 'path'))
             ensure(
@@ -614,6 +622,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
+      if (path === '/api/read') {
+        ensure(portal, denied, 403);
+        return json(await markRead(ctx, current, input));
+      }
       if (path === '/api/reminders') {
         ensure(portal && reminderEnabled(registry), denied, 403);
         return json(await reminderSettings(ctx, input));
@@ -624,18 +636,35 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         return json(await preferences(ctx, input));
       }
       if (path === '/api/screenshot') {
-        exact(input, ['id']);
+        const after = input.side === 'after';
+        exact(input, after ? ['id', 'side', 'revision'] : ['id']);
+        const proposal = after ? current.after?.[input.id] : undefined;
         ensure(
           followup &&
             typeof input.id === 'string' &&
             /^QA-\d{3}$/.test(input.id) &&
             (operator || mine(input)) &&
-            current.shots?.includes(input.id),
+            (after
+              ? Number.isSafeInteger(proposal) &&
+                current.tickets.some(
+                  (t) =>
+                    t.id === input.id &&
+                    t.revision === input.revision &&
+                    ['awaiting', 'done'].includes(t.status),
+                )
+              : current.shots?.includes(input.id)),
           denied,
           404,
         );
         await store.limit('SHOT#' + who, 30);
-        const file = await store.get({ pk, sk: 'SHOT#' + input.id });
+        const file = await store.get({
+          pk,
+          sk: after ? 'AFTER#' + input.id + '#' + proposal : 'SHOT#' + input.id,
+        });
+        if (after) {
+          const fresh = await store.get({ pk, sk: 'BOARD' });
+          ensure(fresh?.version === current.version && fresh.after?.[input.id] === proposal, conflict, 409);
+        }
         ensure(
           file &&
             file.ttl > now() &&
@@ -652,6 +681,9 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         const reminders = portal && reminderEnabled(registry) ? await reminderSettings(ctx) : null;
         if (portal) await context.recheck(Math.min(current.ttl ?? Infinity, member.ttl), grant, project);
         const tickets = board.list(operator).filter((t) => operator || mine(t));
+        if (followup && current.after)
+          for (const t of tickets)
+            if (current.after[t.id] && ['awaiting', 'done'].includes(t.status)) t.hasAfterScreenshot = true;
         if (followup && current.shots)
           for (const t of tickets) if (current.shots.includes(t.id)) t.hasScreenshot = true;
         let admin;
@@ -685,9 +717,17 @@ export function createService({ store, auth, origin, stage, send, notify, discov
               manager && site.enabled && !(window?.endsAt <= now()),
             ),
             ...(!operator &&
-              site.enabled && { reviewSite: { domain: site.domain, origin: registry.landingOrigin } }),
+              site.enabled && {
+                reviewSite: {
+                  domain: site.domain,
+                  ...(site.application
+                    ? { application: true, origin: 'https://' + site.domain }
+                    : { origin: registry.landingOrigin }),
+                },
+              }),
           }),
           ...(followup && { screenshots: true }),
+          ...(followup && rounds && { comparison: true }),
           ...(reminders && { reminders }),
           ...(alerts && (!window || window.endsAt > now()) && { alerts: await preferences(ctx) }),
           title: cat.title,
@@ -772,9 +812,23 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           ensure(operator, denied, 403);
           writable(current, ticket);
           ensure(current.owners[input.id] !== 'integration' || path !== '/api/ask', denied, 409);
+          if (path === '/api/update' && Object.hasOwn(input, 'afterScreenshot')) {
+            ensure(
+              rounds && followup && input.status === 'awaiting' && ticket?.roundId !== undefined,
+              denied,
+              403,
+            );
+            bytes = sanitizeShot(input.afterScreenshot);
+            delete input.afterScreenshot;
+          }
           result = path === '/api/ask' ? board.ask(input) : board.update(input);
+          if (bytes) (current.after ??= {})[result.id] = result.revision;
         }
       }
+      // Only the current proposal or its final approval may expose the result.
+      // A withdrawal or adjustment invalidates it even if the next proposal has no file.
+      if (current.after?.[result.id] && !bytes && !(path === '/api/decision' && result.status === 'done'))
+        delete current.after[result.id];
       current.tickets = board.list(true).map((t) => (t.page === 'intake' ? { ...t, width: null } : t));
       current.lastTicket = board.lastTicket;
       if (stage === 'testing') {
@@ -803,7 +857,15 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           ...(stage === 'testing' && { ttl: current.ttl }),
         },
         registry?.version,
-        bytes ? { pk, sk: 'SHOT#' + result.id, bytes, owner: who, ttl: current.ttl } : undefined,
+        bytes
+          ? {
+              pk,
+              sk: path === '/api/update' ? 'AFTER#' + result.id + '#' + result.revision : 'SHOT#' + result.id,
+              bytes,
+              owner: current.owners[result.id],
+              ttl: current.ttl,
+            }
+          : undefined,
       );
       // An SES outage cannot roll back a ticket or turn a committed write into a retry.
       if (followup && registry.invitations === true && notify && !importing && !changingRound) {

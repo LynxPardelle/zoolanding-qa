@@ -75,6 +75,15 @@ const capture = q('#capture'),
 const attachment = q('#attachment'),
   alertsRoot = q('#alerts');
 const roundsRoot = q('#rounds');
+const resultShot = q('#proposal-shot');
+const resultPreview = q('#proposal-preview');
+let afterEditor;
+function clearProposal() {
+  afterEditor?.reset();
+  resultShot.hidden = resultPreview.hidden = true;
+  resultPreview.replaceChildren();
+  q('#question').hidden = false;
+}
 let screenshot,
   clearAlerts,
   clearRounds,
@@ -106,6 +115,17 @@ function decision(t, operator) {
   });
 }
 function showAttachment(ticket) {
+  if (state.comparison === true && ticket.hasAfterScreenshot) {
+    const box = el('div');
+    import('./compare.js')
+      .then(({ mountComparison }) => {
+        if (box.isConnected) mountComparison(box, ticket, run, (body) => api('screenshot', body));
+      })
+      .catch(() => {
+        box.textContent = 'No se pudo cargar la comparación. Actualiza el proyecto.';
+      });
+    return [box];
+  }
   if (!ticket.hasScreenshot) return [];
   const area = el('div');
   const view = button(
@@ -267,13 +287,14 @@ function pinLink(t) {
     return;
   try {
     // The destination comes only from the current testing registry, never the ticket or query.
-    const origin = admin ? admin.landingOrigin : site.origin;
+    const origin = site.application ? 'https://' + site.domain : admin ? admin.landingOrigin : site.origin;
     const url = new URL(origin);
     if (url.protocol !== 'https:' || url.origin !== origin || url.port) return;
     url.pathname = page.path;
-    url.search = new URLSearchParams({ draftDomain: site.domain, qa: 'send' });
-    if (validPin(t)) url.hash = 'pin=' + [t.target, ...pinNames.map((k) => t[k])].join(',');
-    const link = el('a', 'Ver punto en la página');
+    url.search = site.application ? 'qa=send' : new URLSearchParams({ draftDomain: site.domain, qa: 'send' });
+    if (!site.application && validPin(t))
+      url.hash = 'pin=' + [t.target, ...pinNames.map((k) => t[k])].join(',');
+    const link = el('a', site.application ? 'Abrir en la aplicación' : 'Ver punto en la página');
     link.href = url.href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -384,6 +405,7 @@ function reset() {
   filterRound = '';
   alertsRoot.replaceChildren();
   alertsRoot.hidden = attachment.hidden = true;
+  clearProposal();
   screenshot?.reset();
   clearAdmin();
   q('#admin').replaceChildren();
@@ -907,7 +929,11 @@ function board() {
         ...(state.rounds && t.status === 'done' ? [el('span', statusLabel(t), 'by')] : []),
         el('span', pageOf(t).title + ' · ' + targetOf(t).label, 'origin'),
         ...pinSummary(t, 'card'),
-        ...(t.hasScreenshot ? [el('span', 'Captura adjunta', 'by')] : []),
+        ...(state.comparison && t.hasAfterScreenshot
+          ? [el('span', t.hasScreenshot ? 'Antes y después' : 'Resultado adjunto', 'by')]
+          : t.hasScreenshot
+            ? [el('span', 'Captura adjunta', 'by')]
+            : []),
         el('strong', t.expected),
         ...(t.clientAlias ? [el('span', 'Cliente · ' + t.clientAlias, 'by')] : []),
         el('span', labels[t.kind] + ' · ' + (t.assignee || 'Sin asignar'), 'by'),
@@ -974,7 +1000,7 @@ function inspect(t) {
   const options = [t.status, ...(waiting ? [] : moves[t.status])];
   if (t.roundId !== undefined && t.status === 'verify') options[options.indexOf('done')] = 'awaiting';
   const status = q('#status');
-  const submit = edit.querySelector('button');
+  const submit = edit.querySelector('button[type="submit"]');
   select(
     status,
     options.map((k) => [
@@ -985,6 +1011,15 @@ function inspect(t) {
   status.onchange = () => {
     const propose = status.value === 'awaiting' && !withdraw;
     edit.elements.summary.disabled = q('#public-summary').hidden = !propose;
+    resultShot.hidden = !propose || readonly || state.comparison !== true;
+    if (resultShot.hidden) afterEditor?.reset();
+    else if (!afterEditor) {
+      afterEditor = createScreenshot(resultShot);
+      resultShot.querySelector('strong').textContent = 'Después · Captura visible para el cliente (opcional)';
+      resultShot
+        .querySelector('p')
+        .prepend('Usa el mismo encuadre que la captura original cuando sea posible. ');
+    }
     submit.disabled = readonly || (withdraw && status.value === t.status);
     submit.textContent = propose
       ? 'Solicitar aprobación'
@@ -1000,6 +1035,11 @@ function inspect(t) {
       ? 'Volver a En curso retira la revisión vigente y borra la evidencia. Se conserva el historial.'
       : 'El responsable, la nota y la evidencia son privados. Completa los tres campos para verificar.';
   q('#issue').textContent = '';
+  const save = async (body) => {
+    await api('update', body);
+    dialog.close();
+    await load();
+  };
   edit.onsubmit = (e) => {
     e.preventDefault();
     run(async () => {
@@ -1011,9 +1051,47 @@ function inspect(t) {
         return;
       if (text.value.trim())
         throw Object.assign(new Error('Envía o borra la pregunta primero.'), { status: 400 });
-      await api('update', { id: t.id, revision: t.revision, ...Object.fromEntries(new FormData(edit)) });
-      dialog.close();
-      await load();
+      const body = { id: t.id, revision: t.revision, ...Object.fromEntries(new FormData(edit)) };
+      if (resultShot.hidden || body.status !== 'awaiting') return save(body);
+      let image;
+      try {
+        image = afterEditor.read();
+      } catch (error) {
+        throw Object.assign(error, { status: 400 });
+      }
+      if (!image) return save(body);
+      // Send only the flattened image and text that the operator explicitly reviewed.
+      const share = button('Confirmar envío al cliente', () =>
+        run(() => save({ ...body, afterScreenshot: image })),
+      );
+      const back = button(
+        'Editar propuesta',
+        () => {
+          if (pending) return;
+          resultPreview.hidden = true;
+          resultPreview.replaceChildren();
+          edit.hidden = question.hidden = false;
+          q('#issue').textContent = '';
+          edit.elements.summary.focus();
+        },
+        'secondary',
+      );
+      const title = el('h3', 'Así verá el cliente el resultado');
+      title.tabIndex = -1;
+      edit.hidden = question.hidden = true;
+      resultPreview.hidden = false;
+      resultPreview.replaceChildren(
+        title,
+        el('p', body.summary),
+        previewShot(image),
+        el(
+          'p',
+          'Comprueba que no haya datos privados. El cliente podrá consultar esta captura al revisar el cambio.',
+        ),
+        share,
+        back,
+      );
+      title.focus();
     });
   };
   dialog.showModal();
@@ -1091,6 +1169,7 @@ dialog.oncancel = (e) => {
   if (pending) e.preventDefault();
 };
 dialog.onclose = () => {
+  clearProposal();
   edit.reset();
   edit.onsubmit = null;
   q('#question').replaceChildren();

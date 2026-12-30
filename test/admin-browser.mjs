@@ -492,6 +492,28 @@ async function exercise(context, width) {
   await click('Clientes');
   await checkBlocked();
   await fits();
+  closed = false;
+  await click('Conectar aplicación');
+  await fits();
+  const catalog = panel.getByLabel('Catálogo de la aplicación');
+  await catalog.fill('{}');
+  await click('Registrar en pausa');
+  assert.equal(registry.projects.length, 2);
+  await catalog.fill(
+    JSON.stringify({
+      id: 'example-app',
+      domain: 'test.example.test',
+      title: 'App de prueba',
+      pages: [{ id: 'home', title: 'Inicio', path: '/', controls: [] }],
+    }),
+  );
+  await click('Registrar en pausa');
+  await page.waitForURL((url) => url.searchParams.get('project') === 'example-app');
+  await click('Configuración');
+  assert.equal(registry.projects.at(-1).enabled, false);
+  await click('Habilitar sitio');
+  await panel.getByRole('link', { name: 'https://test.example.test/?qa=send', exact: true }).waitFor();
+  await fits();
   assert.deepEqual(errors, []);
 }
 

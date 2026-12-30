@@ -6,6 +6,7 @@ export function mapPages(detail, access, landingUrl) {
   if (
     !/^[a-z][a-z0-9-]{0,49}$/.test(project) ||
     !reviewSite ||
+    reviewSite.application ||
     reviewSite.domain !== access.domain ||
     reviewSite.origin === location.origin ||
     reviewSite.origin !== document.documentElement.dataset.mapOrigin
