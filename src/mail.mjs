@@ -83,7 +83,10 @@ const statusLabels = {
   awaiting: 'Verificado · Pendiente de aprobación',
   done: 'Verificado',
 };
-export function noticeMessage(origin, { email, kind, code, scope, domain, project, id, status }) {
+export function noticeMessage(
+  origin,
+  { email, kind, code, scope, domain, project, id, status, questions, approvals, finalDay },
+) {
   const portal = new URL(origin);
   const signIn = kind === 'portal';
   ensure(
@@ -98,8 +101,38 @@ export function noticeMessage(origin, { email, kind, code, scope, domain, projec
   ensure(['team', 'client'].includes(scope));
   const team = scope === 'team',
     verification = kind === 'verify';
+  const invite = kind === 'portal-invite',
+    reminder = kind === 'portal-reminder';
   let heading, body, link;
-  if (signIn) {
+  if (invite || reminder) {
+    ensure(!team);
+    link = origin + '/portal';
+    if (invite) {
+      heading = 'Te invitamos al portal de proyectos';
+      body =
+        'El equipo te invita a revisar ' +
+        domain +
+        '. Abre el portal y escribe el correo que recibió esta invitación. Recibirás un código de un solo uso para entrar. Podrás señalar cambios, responder preguntas y revisar propuestas. Si no reconoces el proyecto, ignora este mensaje.';
+    } else {
+      ensure(
+        [questions, approvals].every((n) => Number.isSafeInteger(n) && n >= 0) &&
+          questions + approvals > 0 &&
+          questions + approvals <= 100 &&
+          typeof finalDay === 'boolean',
+      );
+      heading = 'Tienes pendientes en tu proyecto';
+      body =
+        domain +
+        ' · ' +
+        questions +
+        (questions === 1 ? ' pregunta por responder' : ' preguntas por responder') +
+        ' y ' +
+        approvals +
+        (approvals === 1 ? ' cambio por revisar.' : ' cambios por revisar.') +
+        (finalDay ? ' El acceso vence en menos de 24 horas.' : '') +
+        ' Entra a Mis proyectos para responder, aprobar o pedir ajustes.';
+    }
+  } else if (signIn) {
     ensure(typeof code === 'string' && /^\d{8}$/.test(code));
     heading = 'Tu código para entrar al portal de clientes';
     body =
@@ -147,11 +180,15 @@ export function noticeMessage(origin, { email, kind, code, scope, domain, projec
       '. Entra al portal para consultar el reporte y la conversación. Si tu sesión terminó, usa tu acceso habitual.';
     link = origin + (team ? '/board' : '/report') + '?project=' + project + '#ticket=' + id;
   }
-  const footer = signIn
-    ? 'ZooBeriah QA · Acceso al portal de clientes'
-    : verification
-      ? 'ZooBeriah QA · Verificación de correo'
-      : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
+  const footer = reminder
+    ? 'Puedes desactivar los recordatorios en Mis proyectos, dentro de Ver reportes.'
+    : invite
+      ? 'Este enlace no concede acceso por sí solo. Nunca compartas tu código.'
+      : signIn
+        ? 'ZooBeriah QA · Acceso al portal de clientes'
+        : verification
+          ? 'ZooBeriah QA · Verificación de correo'
+          : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
   const html =
     '<html lang="es"><body style="background:#f3f6f3;color:#132e32;padding:20px;font:16px/1.55 Arial,sans-serif"><div style="background:white;padding:24px;border-radius:14px;max-width:510px;margin:auto"><strong style="color:#00645a">ZooBeriah · QA</strong><h1 style="font-size:24px;line-height:1.2">' +
     heading +
@@ -161,7 +198,9 @@ export function noticeMessage(origin, { email, kind, code, scope, domain, projec
     (link
       ? '<p><a style="background:#00645a;color:white;padding:12px 20px;border-radius:8px;display:inline-block;text-decoration:none" href="' +
         link +
-        '">Ver reporte</a></p>'
+        '">' +
+        (invite || reminder ? 'Abrir el portal' : 'Ver reporte') +
+        '</a></p>'
       : '') +
     '<p style="font-size:14px;color:#4b6564">' +
     footer +

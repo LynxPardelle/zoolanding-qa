@@ -1,4 +1,5 @@
 import { decisionPanel } from './decision.js';
+import { mapPages, mountMap } from './map.js';
 import { previewShot } from './screenshot.js';
 
 const byId = (id) => document.getElementById(id);
@@ -29,8 +30,14 @@ const statuses = {
   done: 'Finalizado',
 };
 let session, detail, selected, challenge, expiry, pending;
+let map;
 let refreshRequested = false;
 let view = 'projects';
+
+function closeMap() {
+  map?.destroy();
+  map = undefined;
+}
 
 function el(tag, text, css) {
   const node = document.createElement(tag);
@@ -101,6 +108,7 @@ async function run(action) {
     const { status } = error;
     if (status === 401) return reset('Tu sesión terminó. Vuelve a entrar.');
     if (session && [403, 410].includes(status)) {
+      closeMap();
       workspace.replaceChildren();
       detail = selected = undefined;
       session.projects = [];
@@ -131,6 +139,7 @@ async function run(action) {
 }
 
 function reset(message = '') {
+  closeMap();
   pending?.abort();
   pending = session = detail = selected = challenge = undefined;
   refreshRequested = false;
@@ -184,6 +193,7 @@ async function home(target) {
     throw new Error('portal');
   if (session && session.csrf !== data.csrf) target = undefined;
   if (session?.csrf !== data.csrf) view = 'projects';
+  closeMap();
   session = data;
   detail = selected = undefined;
   login.hidden = byId('retry').hidden = true;
@@ -445,16 +455,55 @@ function choice(id, title, options, current, change) {
   return label;
 }
 
-async function project(id, ticket) {
+async function project(id, ticket, openMap = false) {
   const data = await api('-state?project=' + encodeURIComponent(id));
   if (data.csrf !== session.csrf) return home();
   const access = session.projects.find((p) => p.id === id);
   if (data.project !== id || !access) throw new Error('project');
-  expiresAt(Math.min(data.expires, access.expires, session.expires));
+  const deadline = Math.min(data.expires, access.expires, session.expires);
+  if (!(deadline > Date.now())) throw Object.assign(new Error('expired'), { status: 410 });
+  expiresAt(deadline);
+  // A reply can start while the portal is fetching the latest project state.
+  const editing = draft();
+  if (editing && !editing.disabled && !editing.readOnly) {
+    alert.textContent = 'Envía o descarta tu comentario antes de actualizar.';
+    editing.focus();
+    return;
+  }
   detail = data;
   const reports = detail.tickets;
   const missing = ticket && !reports.some((t) => t.id === ticket);
   selected = missing ? undefined : (ticket ?? reports.at(-1)?.id);
+  if (openMap || map) {
+    const pages = mapPages(detail, access, landingUrl);
+    if (!missing && pages.length && (!map || map.project === id)) {
+      map ??= mountMap(workspace, id, {
+        el,
+        button,
+        report,
+        status,
+        navigate(action) {
+          if (!canNavigate()) return;
+          const copy = workspace.querySelector('textarea[readonly]');
+          if (copy) {
+            alert.textContent =
+              'Copia tu comentario y pulsa Actualizar para comprobar el estado del reporte.';
+            copy.focus();
+            return;
+          }
+          alert.textContent = notice.textContent = '';
+          action();
+        },
+        select: (value) => {
+          selected = value;
+        },
+        leave: showProject,
+      });
+      map.sync(detail, pages, selected);
+      return;
+    }
+    notice.textContent = 'La vista de página ya no está disponible.';
+  }
   showProject();
   if (missing) problem('Este folio ya no está disponible. Elige otro reporte.');
 }
@@ -465,6 +514,7 @@ function status(t) {
 }
 
 function showProject() {
+  closeMap();
   const { project: id, title, tickets } = detail;
   const access = session.projects.find((p) => p.id === id);
   const back = button(
@@ -501,7 +551,27 @@ function showProject() {
   heading.tabIndex = -1;
   const toolbar = el('div', null, 'project-tools');
   toolbar.append(back, newReport(access, detail.rounds?.items.at(-1)));
+  if (mapPages(detail, access, landingUrl).length) {
+    toolbar.append(
+      button('Ver en la página', () => {
+        if (canNavigate()) run(() => project(id, selected, true));
+      }),
+    );
+  }
   workspace.replaceChildren(toolbar, heading, el('p', access.domain, 'fine'), selectors);
+  if (detail.reminders) {
+    const root = el('div');
+    root.id = 'reminder-settings';
+    const owner = detail;
+    workspace.append(root);
+    import('./reminders.js')
+      .then(({ mountReminders }) => {
+        if (root.isConnected && detail === owner) mountReminders(root, owner, api, run);
+      })
+      .catch(() => {
+        root.textContent = 'No pudimos cargar las preferencias de recordatorios. Pulsa Actualizar.';
+      });
+  }
   const ticket = tickets.find((t) => t.id === selected);
   if (ticket) {
     const current = report(ticket);

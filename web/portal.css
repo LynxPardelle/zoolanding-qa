@@ -138,6 +138,30 @@ main {
 .project-tools button {
   width: fit-content;
 }
+#reminder-settings details {
+  margin-bottom: 16px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  background: white;
+}
+#reminder-settings summary {
+  padding-block: 12px;
+  color: var(--green);
+  cursor: pointer;
+  font-weight: 650;
+}
+#reminder-settings form {
+  max-width: 440px;
+  margin: 14px 0;
+}
+#reminder-settings [role='status'] {
+  color: var(--green);
+  font-weight: 600;
+}
+#reminder-settings [role='status']:empty {
+  display: none;
+}
 .intake-hint {
   max-width: 340px;
   margin: 0;

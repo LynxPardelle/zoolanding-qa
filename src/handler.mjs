@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { createService } from './service.mjs';
 import { aws } from './aws.mjs';
-const service = createService(aws(process.env));
+import { REGISTRY, domainName } from './landings.mjs';
+import { scheduledSlot, runReminders } from './reminders.mjs';
+const deps = aws(process.env);
+const service = createService(deps);
 const headers = {
   'cache-control': 'no-store',
   'referrer-policy': 'no-referrer',
@@ -20,6 +23,9 @@ const files = new Map([
   ['/projects', 'index.html'],
   ['/portal', 'portal.html'],
   ['/portal.js', 'portal.js'],
+  ['/map.js', 'map.js'],
+  ['/map.css', 'map.css'],
+  ['/reminders.js', 'reminders.js'],
   ['/portal.css', 'portal.css'],
   ['/overview.js', 'overview.js'],
   ['/overview.css', 'overview.css'],
@@ -41,7 +47,12 @@ const files = new Map([
   ['/qa.css', 'qa.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', js: 'text/javascript' };
-export async function handler(e) {
+export async function handler(e, context) {
+  if (!e.requestContext?.http) {
+    const slot = scheduledSlot(e, context, process.env.QA_STAGE);
+    if (!slot) return { statusCode: 403, headers, body: '' };
+    return runReminders(deps, slot, () => context.getRemainingTimeInMillis());
+  }
   const method = e.requestContext.http.method,
     path = e.rawPath;
   if ('https://' + e.requestContext.domainName !== process.env.QA_ORIGIN)
@@ -53,6 +64,9 @@ export async function handler(e) {
       '/projects',
       '/portal',
       '/portal.js',
+      '/map.js',
+      '/map.css',
+      '/reminders.js',
       '/portal.css',
       '/overview.js',
       '/overview.css',
@@ -64,10 +78,29 @@ export async function handler(e) {
     return { statusCode: 404, headers, body: '' };
   if (method === 'GET' && files.has(path)) {
     const file = files.get(path);
+    let mapOrigin = '';
+    if (path === '/portal') {
+      const reg = await deps.store.get(REGISTRY);
+      if (
+        reg?.clientPortal === true &&
+        typeof reg.landingOrigin === 'string' &&
+        reg.landingOrigin.startsWith('https://test.') &&
+        domainName(reg.landingOrigin.slice(8))
+      )
+        mapOrigin = reg.landingOrigin;
+    }
+    const pageHeaders = mapOrigin
+      ? {
+          ...headers,
+          'content-security-policy': headers['content-security-policy'] + '; frame-src ' + mapOrigin,
+        }
+      : headers;
     return {
       statusCode: 200,
-      headers: { ...headers, 'content-type': types[file.split('.')[1]] + '; charset=utf-8' },
-      body: readFileSync('web/' + file, 'utf8').replace('__QA_STAGE__', process.env.QA_STAGE),
+      headers: { ...pageHeaders, 'content-type': types[file.split('.')[1]] + '; charset=utf-8' },
+      body: readFileSync('web/' + file, 'utf8')
+        .replace('__QA_STAGE__', process.env.QA_STAGE)
+        .replace('__QA_MAP_ORIGIN__', mapOrigin),
     };
   }
   if (method === 'GET' && path === '/health')

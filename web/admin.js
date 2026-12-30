@@ -636,11 +636,12 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
     updateCount();
     if (!page) title.input.focus();
   }
-  function canInvite(row) {
+  function canInvite(row, portal = false) {
     return (
-      admin.invitations === true &&
+      (portal
+        ? admin.portal === true && row?.portalLinked === true
+        : admin.invitations === true && site.pages.length > 0) &&
       site.enabled &&
-      site.pages.length > 0 &&
       row?.active === true &&
       Math.min(row.expires, admin.endsAt ?? Infinity) > Math.floor(Date.now() / 1000) + 60
     );
@@ -648,15 +649,16 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
   function inviteButton(row) {
     return action('Invitar por correo', () => invite(row), '');
   }
-  function invite(row) {
-    if (!canInvite(row))
+  function invite(row, portal = false) {
+    if (!canInvite(row, portal))
       return tell('No queda tiempo para otra invitación. Actualiza la lista de clientes.');
     tell('');
     const dialog = el('dialog', null, 'ad-invitation');
-    const title = el('h2', 'Invitar a ' + row.alias);
+    if (portal) dialog.classList.add('ad-portal-access');
+    const title = el('h2', 'Invitar a ' + row.alias + (portal ? ' al portal' : ''));
     title.id = 'ad-invitation-title';
     dialog.setAttribute('aria-labelledby', title.id);
-    const recipient = field('Correo del destinatario', '', '', {
+    const recipient = field(portal ? 'Correo vinculado' : 'Correo del destinatario', '', '', {
       type: 'email',
       maxLength: 254,
       autocapitalize: 'none',
@@ -699,16 +701,22 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
           id: row.id,
           version: admin.clientVersion,
           email: email.value.trim(),
-          page: page.value,
+          ...(!portal && { page: page.value }),
         };
         clearRecipient();
-        if (!canInvite(row))
+        if (!canInvite(row, portal))
           return result('No queda tiempo para otra invitación', 'Actualiza la lista de clientes.');
         result('Enviando invitación…', 'Espera la confirmación antes de intentar otro envío.');
         try {
-          const sent = await api('invite', payload);
+          const sent = await api(portal ? 'portal-invite' : 'invite', payload);
           if (mounted !== ui || !dialog.open) return;
-          if (sent.ok !== true || !Number.isSafeInteger(sent.expires)) throw new Error();
+          if (sent.ok !== true) throw new Error();
+          if (portal)
+            return result(
+              'Invitación al portal enviada',
+              'El servicio de correo aceptó el envío. El cliente deberá verificar su correo al entrar.',
+            );
+          if (!Number.isSafeInteger(sent.expires)) throw new Error();
           result(
             'Invitación enviada',
             'El enlace privado de ' + row.alias + ' vence el ' + date(sent.expires) + '.',
@@ -723,6 +731,18 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
             });
           }
           if (!dialog.open) return;
+          if (portal) {
+            const message = {
+              400: 'Revisa el formato del correo vinculado.',
+              409: 'Comprueba que el correo sea el vinculado y que el acceso siga vigente. Actualiza la lista de clientes.',
+              429: 'Se alcanzó el límite de invitaciones. Comprueba si llegó el correo antes de volver a intentarlo más tarde.',
+            }[error.status];
+            return result(
+              'Envío sin confirmar',
+              message ||
+                'Comprueba si llegó el correo y espera al menos diez minutos antes de volver a intentarlo.',
+            );
+          }
           const message = {
             400: 'Revisa el correo del destinatario y la página elegida.',
             409: 'No se pudo confirmar la activación del enlace. Actualiza la lista de clientes.',
@@ -744,7 +764,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
       actions.replaceChildren(review, close);
       email.focus();
     });
-    const confirm = action('Confirmar envío', send, '');
+    const confirm = action(portal ? 'Confirmar envío al portal' : 'Confirmar envío', send, '');
     const editor = form('Invitación por correo', () => {
       if (email.readOnly) return;
       if (!validRecipient(email.value))
@@ -755,26 +775,35 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
       preview.replaceChildren(
         el('small', 'Destinatario'),
         el('strong', email.value.trim()),
-        el('small', 'Página inicial'),
-        el('span', page.selectedOptions[0].textContent),
+        el('small', portal ? 'Destino' : 'Página inicial'),
+        el('span', portal ? 'Portal de clientes' : page.selectedOptions[0].textContent),
       );
-      notice.textContent = 'Comprueba el destinatario y la página antes de enviar.';
+      notice.textContent = portal
+        ? 'Comprueba que sea el correo vinculado a este cliente.'
+        : 'Comprueba el destinatario y la página antes de enviar.';
       actions.replaceChildren(confirm, edit, close);
       edit.focus();
     });
     editor.method = 'dialog';
     actions.append(review, close);
-    editor.append(
-      recipient.wrap,
-      pageLabel,
-      preview,
-      help(
-        'El enlace privado dura hasta 24 horas o hasta que venza el acceso. Se puede abrir hasta 5 veces, incluso en distintos dispositivos. Cada apertura requiere confirmación manual.',
-      ),
-      help('El envío reemplaza la invitación anterior y conserva el código habitual.'),
-      notice,
-      actions,
-    );
+    editor.append(recipient.wrap);
+    if (!portal) editor.append(pageLabel);
+    editor.append(preview);
+    if (portal)
+      editor.append(
+        help('Vuelve a escribir el correo vinculado. La invitación incluye el enlace público del portal.'),
+        help(
+          'El cliente verificará su correo para ver todos sus proyectos vigentes. Sus permisos y códigos se conservan.',
+        ),
+      );
+    else
+      editor.append(
+        help(
+          'El enlace privado dura hasta 24 horas o hasta que venza el acceso. Se puede abrir hasta 5 veces, incluso en distintos dispositivos. Cada apertura requiere confirmación manual.',
+        ),
+        help('El envío reemplaza la invitación anterior y conserva el código habitual.'),
+      );
+    editor.append(notice, actions);
     dialog.append(group('ad-stack', el('small', site.title), title), editor);
     panel.append(dialog);
     dialog.showModal();
@@ -998,6 +1027,7 @@ export function mountAdmin({ root, admin, project, run, api, load, initialMode }
       const tag = !row.active ? 'Revocado' : expired ? 'Vencido' : 'Activo';
       const buttons = group('ad-actions');
       const linked = admin.portal === true && row.portalLinked === true;
+      if (canInvite(row, true)) buttons.append(action('Invitar al portal', () => invite(row, true), ''));
       if (linked) buttons.append(action('Desvincular correo', () => portalAccess(row), 'ad-danger'));
       else if (canLink(row)) buttons.append(action('Vincular correo', () => portalAccess(row), ''));
       if (canInvite(row)) buttons.append(inviteButton(row));

@@ -5,13 +5,23 @@
 1. Sign in as a [manager](administration.md). Open the correct project and choose **Clientes**. Verify that the site, project window and client grant are active. Use the alias that owns the client's existing reports. A new alias has a separate history.
 2. Choose **Vincular correo**. Verify the recipient through a trusted channel. Enter the address twice, confirm permission to read that alias's history, respond and decide on proposed changes, then choose **Confirmar vínculo**. Anyone with access to that mailbox can exercise these permissions.
 3. Repeat for the same address in each authorized project. Use the exact spelling before the @ sign. The domain is case-insensitive. One mailbox maps to at most one current alias per project and each alias has at most one mailbox. Invitations, alert subscriptions and similar alias names never create links.
-4. Choose **Copiar enlace del portal**. Share the public TEST path `/portal` only. There is no personal identifier, password, ticket number or token in this URL. Linking sends no mail and does not change notification preferences.
+4. Choose **Invitar al portal**, enter the linked address again and choose **Confirmar envío al portal**. Wait ten minutes before retrying an uncertain delivery. The invitation points to the public sign-in page and does not grant access by itself. Alternatively choose **Copiar enlace del portal** and share the public TEST path `/portal` only. There is no personal identifier, password, ticket number or token in this URL. Linking sends no mail and does not change notification preferences.
 
 ## Review
 
 Enter the linked email, choose **Enviar código** and enter the eight digits in the requesting browser within ten minutes. Request a separate code on another device. Codes are single use with up to five attempts. The neutral response does not confirm enrollment or delivery. If nothing arrives, check spam, the exact address, project status and grant expiration with the team. Avoid repeated requests.
 
 **Mis proyectos** shows enabled projects with valid grants. **Por responder** and **Por aprobar** go directly to the corresponding report within a project. Check the domain as report numbers repeat across projects. Use **Ver reportes** for history, the original request, available screenshots and the conversation. Inspect the change in TEST, approve it or describe the adjustments needed. The [round and approval rules](rounds.md) apply to every action. A decision changes the QA record only. The partial-results warning means the visible counts may be incomplete. Choose **Actualizar** to retry.
+
+## Review on the page
+
+Choose **Ver reportes** and **Ver en la página**. Pick a page with reports. Tap a marker to open the discussion over the live TEST preview. Nearby points share one control. Read the status, reply to an open question or approve a verified change after inspecting it. Request adjustments instead if the result needs work. **Lista de reportes** includes unmarked reports. If a component disappears or the preview cannot connect, use the list. The saved position is relative to the component or document and can shift with layout changes.
+
+The portal draws the markers. The embedded TEST preview sends public element bounds to the exact portal parent. The portal checks the frame, origin, project and page and can ask the landing to scroll to a point. Only the private portal displays ticket details or makes authenticated decisions. The preview requires the matching ZooLandingPage TEST bridge. Other pages keep the existing review flow.
+
+## Optional daily reminders
+
+In **Ver reportes**, expand **Recordatorios por correo**, confirm the signed-in email address and choose **Activar recordatorios**. Use **Desactivar recordatorios** in the same project to stop. This is separate from immediate notifications. [Scheduling and safeguards](portal-reminders.md) cover the delivery window, consent and TEST rollback.
 
 ## Create a report with the current session
 

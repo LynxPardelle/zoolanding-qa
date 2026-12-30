@@ -1,3 +1,5 @@
+import { invitePortal } from './portal-invite.mjs';
+import { reminderEnabled, reminderSettings } from './reminders.mjs';
 import { requestPortal, confirmPortal, validLink } from './portal-auth.mjs';
 import { portalContext, portalList, linkPortal, removeBinding } from './portal.mjs';
 import { overview } from './overview.mjs';
@@ -91,13 +93,15 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         return await publicLanding(store, registry, headers, query, cookies);
       }
       const enabled = testing && registry?.clientPortal === true && registry.invitations === true && !!notify;
-      const portal = path.startsWith('/api/portal') && path !== '/api/portal-link';
+      const portal =
+        path.startsWith('/api/portal') && !['/api/portal-link', '/api/portal-invite'].includes(path);
       const portalHome = path === '/api/portal';
       if (portal) {
         ensure(enabled && (!headers.origin || headers.origin === origin), denied, 403);
         const action = new Map([
           ['/api/portal-state', '/api/state'],
           ['/api/portal-report', '/api/report'],
+          ['/api/portal-reminders', '/api/reminders'],
           ['/api/portal-answer', '/api/answer'],
           ['/api/portal-decision', '/api/decision'],
           ['/api/portal-screenshot', '/api/screenshot'],
@@ -404,6 +408,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       }
       const isAdminAction = [
         '/api/portal-link',
+        '/api/portal-invite',
         '/api/invite',
         '/api/configure',
         '/api/clients',
@@ -420,6 +425,24 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           at: new Date().toISOString(),
           ttl: now() + 30 * 86400,
         };
+        if (path === '/api/portal-invite') {
+          ensure(enabled, denied, 403);
+          return json(
+            await invitePortal({
+              input,
+              site,
+              pk,
+              window,
+              registry,
+              store,
+              session,
+              grant,
+              audit,
+              notify,
+              auth,
+            }),
+          );
+        }
         if (path === '/api/portal-link') {
           ensure(enabled, denied, 403);
           return json(await linkPortal({ input, site, pk, window, registry, store, session, grant, audit }));
@@ -591,6 +614,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
+      if (path === '/api/reminders') {
+        ensure(portal && reminderEnabled(registry), denied, 403);
+        return json(await reminderSettings(ctx, input));
+      }
       if (path === '/api/alerts') {
         ensure(alerts, denied, 403);
         await store.limit('ALERT#' + who, 20);
@@ -622,6 +649,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         return json({ screenshot: Buffer.from(file.bytes).toString('base64') });
       }
       if (read) {
+        const reminders = portal && reminderEnabled(registry) ? await reminderSettings(ctx) : null;
         if (portal) await context.recheck(Math.min(current.ttl ?? Infinity, member.ttl), grant, project);
         const tickets = board.list(operator).filter((t) => operator || mine(t));
         if (followup && current.shots)
@@ -660,6 +688,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
               site.enabled && { reviewSite: { domain: site.domain, origin: registry.landingOrigin } }),
           }),
           ...(followup && { screenshots: true }),
+          ...(reminders && { reminders }),
           ...(alerts && (!window || window.endsAt > now()) && { alerts: await preferences(ctx) }),
           title: cat.title,
           pages: pages.filter((p) => operator || p.id !== 'intake'),
