@@ -129,6 +129,9 @@ export function aws(config) {
       async manage(options) {
         await ddb.send(new TransactWriteCommand(adminTransaction(TableName, options)));
       },
+      async claimReminder(options) {
+        await ddb.send(new TransactWriteCommand(reminderTransaction(TableName, options)));
+      },
       async preferences(options) {
         await ddb.send(new TransactWriteCommand(preferencesTransaction(TableName, options)));
       },
@@ -427,7 +430,14 @@ export function adminTransaction(
           { Put: { TableName, Item: pointer, ...fresh } },
           ...inviteChecks(TableName, roster.pk, link),
         );
-      } else items.push({ Delete: { TableName, Key: pointer } });
+      } else {
+        items.push(
+          { Delete: { TableName, Key: pointer } },
+          {
+            Delete: { TableName, Key: { pk: roster.pk, sk: 'REMINDER#' + pointer.sk.slice('LINK#'.length) } },
+          },
+        );
+      }
     }
     if (!member) return { TransactItems: items };
     items.push({
@@ -554,7 +564,9 @@ export function preferencesTransaction(TableName, { session, grant, pk, window, 
     : { ConditionExpression: 'attribute_not_exists(pk)' };
   items.push({ ConditionCheck: { TableName, Key: { pk, sk: 'PILOT_WINDOW' }, ...required } });
   const owner = session.manager ? 'team' : hash(pk + '#' + session.sub);
-  const allowed = alertKeys(pk, owner).map((x) => x.sk);
+  const allowed = session.portal
+    ? ['REMINDER#' + session.portal.binding]
+    : alertKeys(pk, owner).map((x) => x.sk);
   for (const { key, prior, item } of changes) {
     ensure(key.pk === pk && allowed.includes(key.sk));
     const checks = prior
@@ -636,4 +648,36 @@ export function portalAuthTransaction(TableName, { version, proof, attempts, dir
     });
   }
   return { TransactItems: items };
+}
+
+export function reminderTransaction(TableName, { receipt, setting, link, directory, board, version }) {
+  const { pk } = receipt;
+  const now = seconds();
+  ensure(
+    board.pk === pk &&
+      setting.pk === pk &&
+      setting.sk === 'REMINDER#' + link.binding &&
+      setting.sub === link.sub &&
+      setting.grantVersion === link.grantVersion &&
+      board.ttl > now &&
+      link.ttl > now &&
+      setting.ttl > now,
+  );
+  return {
+    TransactItems: [
+      registryGuard(TableName, version),
+      directoryGuard(TableName, directory.pk, directory.version, now),
+      ...inviteChecks(TableName, pk, { ...link, ttl: Math.min(link.ttl, board.ttl) }),
+      ...[board, setting].map((item) => ({
+        ConditionCheck: {
+          TableName,
+          Key: { pk, sk: item.sk },
+          ConditionExpression: '#v=:v AND #t>:now',
+          ExpressionAttributeNames: { '#v': 'version', '#t': 'ttl' },
+          ExpressionAttributeValues: { ':v': item.version, ':now': now },
+        },
+      })),
+      { Put: { TableName, Item: receipt, ConditionExpression: 'attribute_not_exists(pk)' } },
+    ],
+  };
 }

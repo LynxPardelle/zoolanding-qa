@@ -2110,3 +2110,86 @@ test('portal intake honors the current round and fences loss of access through t
   await submitPortal(call, fresh, next, undefined, 403);
   assert.equal((await list(manager)).length, 1);
 });
+
+test('portal reminder consent is project-bound and withdrawn on unlink, including in-flight dispatch', async () => {
+  const { runReminders, slotFor } = await import('../src/reminders.mjs');
+  const { reminderTransaction } = await import('../src/aws.mjs');
+  const { manager, call, store, client, link, unlink, enter, post, state, first, email } =
+    await portalFixture();
+  const access = await call('clients', manager, create);
+  const one = await post(await client(access));
+  await call('ask', manager, { id: one.id, revision: 1, question: '¿Qué título prefieres?' });
+  await link(manager, access.id, 1);
+  const portal = await enter(),
+    pk = first.pk;
+  const enable = { action: 'enable', email };
+  const change = (data, code = 200, user = portal) => call('portal-reminders', user, data, { code });
+  await change(enable, 403);
+  await store.put({ ...(await store.get(REGISTRY)), clientReminders: true, version: 4 });
+  assert.deepEqual((await state(portal)).reminders, { active: false });
+  await change({ ...enable, email: 'other@example.test' }, 400);
+  await change(enable, 403, { ...portal, csrf: manager.csrf });
+  await change(enable, 401, manager);
+  await change(enable);
+  const detail = await state(portal);
+  assert.deepEqual(detail.reminders, { active: true });
+  assert.ok(!JSON.stringify(detail).includes(email));
+  const row = (await store.get({ pk, sk: 'ROSTER' })).clients[0];
+  const key = { pk, sk: 'REMINDER#' + row.portalBinding };
+  const setting = await store.get(key);
+  assert.equal(setting.email, email);
+  const board = await store.get({ pk, sk: 'BOARD' });
+  assert.ok(setting.ttl <= board.ttl);
+  const slot = { index: slotFor(row.portalBinding), date: new Date().toISOString().slice(0, 10) };
+  const deliveries = [];
+  const deps = {
+    store,
+    notify: async (input) => {
+      deliveries.push(input);
+      noticeMessage('https://qa-test.example.test', input);
+    },
+  };
+  let reserved;
+  store.claimReminder = async (options) => {
+    const { TransactItems: items } = reminderTransaction('fixture', options);
+    assert.deepEqual(
+      items.slice(0, -1).map((x) => x.ConditionCheck.Key.sk),
+      [REGISTRY.sk, 'ACCESS', 'MEMBER#' + row.sub, 'PILOT_WINDOW', 'BOARD', key.sk],
+    );
+    if (reserved === options.receipt.sk)
+      throw Object.assign(Error(), { name: 'TransactionCanceledException' });
+    reserved = options.receipt.sk;
+    await store.put(options.receipt);
+  };
+  assert.equal((await runReminders(deps, slot)).sent, 0);
+  board.tickets[0].updatedAt = new Date(Date.now() - 86401000).toISOString();
+  await store.put(board);
+  assert.equal((await runReminders(deps, { ...slot, index: (slot.index + 1) % 32 })).sent, 0);
+  assert.equal((await runReminders(deps, slot, () => 100)).sent, 0);
+  assert.deepEqual(await runReminders(deps, slot), { sent: 1, skipped: 0, failed: 0 });
+  assert.equal(deliveries[0].questions, 1);
+  assert.equal((await runReminders(deps, slot)).sent, 0);
+  assert.equal(deliveries.length, 1);
+  await change({ action: 'disable' });
+  assert.equal(await store.get(key), undefined);
+  reserved = undefined;
+  assert.equal((await runReminders(deps, slot)).sent, 0);
+  await change(enable);
+  const failure = {
+    ...deps,
+    notify: async () => {
+      throw Error();
+    },
+  };
+  assert.equal((await runReminders(failure, slot)).failed, 1);
+  assert.equal((await runReminders(deps, slot)).sent, 0);
+  reserved = undefined;
+  const claim = store.claimReminder;
+  store.claimReminder = async (args) => {
+    await claim(args);
+    await unlink(manager, access.id, 2);
+  };
+  assert.equal((await runReminders(deps, slot)).sent, 0);
+  assert.equal(await store.get(key), undefined);
+  assert.equal(deliveries.length, 1);
+});

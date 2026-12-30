@@ -57,4 +57,6 @@ jobs:
           node test/overview-browser.mjs
           node test/portal-browser.mjs
           node test/portal-report-browser.mjs
+          node test/map-browser.mjs
+          node test/reminders-browser.mjs
           npm audit --omit=dev --audit-level=high

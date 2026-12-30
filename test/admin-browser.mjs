@@ -62,6 +62,8 @@ async function exercise(context, width) {
   const linked = new Set();
   const recipient = 'qa+fixture@example.invalid';
   let portalRequests = 0;
+  let portalInvitations = 0;
+  const sending = Promise.withResolvers();
   let removalWarnings = 0;
   let expired = false;
   const pendingLink = Promise.withResolvers();
@@ -122,6 +124,19 @@ async function exercise(context, width) {
       }
       assert.equal(request.method(), 'POST');
       assert.ok(request.headers()['x-qa-csrf'] === csrf);
+      if (url.pathname === '/api/portal-invite') {
+        const row = roster.clients.find((r) => r.id === body.id);
+        assert.ok(
+          portal === true && active.enabled && row?.active && linked.has(row.id) && !closed && !expired,
+        );
+        assert.deepEqual(body, { project, version: roster.version, id: row.id, email: recipient });
+        portalInvitations++;
+        if (portalInvitations === 1) return route.fulfill({ status: 409, json: { error: recipient } });
+        if (portalInvitations === 2) return route.fulfill({ status: 502, json: { error: recipient } });
+        if (portalInvitations === 3) return route.fulfill({ status: 429, json: { error: recipient } });
+        await sending.promise;
+        return route.fulfill({ json: { ok: true } });
+      }
       if (url.pathname === '/api/portal-link') {
         const row = roster.clients.find((r) => r.id === body.id);
         assert.ok(portal === true && row);
@@ -199,6 +214,7 @@ async function exercise(context, width) {
     await button('Crear acceso').waitFor();
     assert.ok(await button('Crear acceso').isDisabled());
     assert.equal(await button('Renovar').count(), 0);
+    assert.equal(await button('Invitar al portal').count(), 0);
     assert.equal(await button('Vincular correo').count(), 0);
   };
   const dialog = panel.getByRole('dialog');
@@ -294,6 +310,7 @@ async function exercise(context, width) {
   closed = false;
   await reload();
   await button('Vincular correo').waitFor();
+  assert.equal(await button('Invitar al portal').count(), 0);
   assert.equal(await panel.locator('a').getAttribute('href'), origin + '/portal');
   await click('Copiar enlace del portal');
   assert.ok(await page.evaluate(() => window.copiedPortal));
@@ -351,6 +368,72 @@ async function exercise(context, width) {
   await checkLinked();
   assert.equal(portalRequests, 2);
   assert.ok(await button('Invitar por correo').isVisible());
+  const linkedEmail = dialog.getByLabel('Correo vinculado');
+  const reviewInvitation = async () => {
+    await click('Invitar al portal');
+    assert.equal(await linkedEmail.inputValue(), '');
+    assert.equal(await dialog.locator('select').count(), 0);
+    await linkedEmail.fill(recipient);
+    await click('Revisar invitación');
+    await dialog.getByText(recipient, { exact: true }).waitFor();
+    assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await fits();
+  };
+  await reviewInvitation();
+  await click('Editar');
+  await linkedEmail.fill('invalid..mail@example.invalid');
+  await click('Revisar invitación');
+  assert.ok(await linkedEmail.evaluate((el) => !el.validity.valid));
+  await click('Cancelar');
+  await dialog.waitFor({ state: 'detached' });
+  await reviewInvitation();
+  const previous = await linkedEmail.elementHandle();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.ok(await previous.evaluate((el) => !el.value));
+  assert.equal(portalInvitations, 0);
+  await verifyPrivacy();
+  for (const message of [
+    /Comprueba que el correo sea el vinculado/,
+    /espera al menos diez minutos/,
+    /Se alcanzó el límite/,
+  ]) {
+    await reviewInvitation();
+    await click('Confirmar envío al portal');
+    await dialog.getByText(message).waitFor();
+    await verifyPrivacy();
+    await click('Cerrar');
+    await dialog.waitFor({ state: 'detached' });
+  }
+  await reviewInvitation();
+  const entered = await linkedEmail.elementHandle();
+  try {
+    await click('Confirmar envío al portal');
+    await dialog.getByText('Enviando invitación…').waitFor();
+    assert.ok(await entered.evaluate((el) => !el.value));
+    assert.equal(await button('Confirmar envío al portal').count(), 0);
+    await verifyPrivacy();
+  } finally {
+    sending.resolve();
+  }
+  await dialog.getByText('Invitación al portal enviada').waitFor();
+  assert.equal(portalInvitations, 4);
+  await verifyPrivacy();
+  await click('Cerrar');
+  await dialog.waitFor({ state: 'detached' });
+  await checkLinked();
+  expired = true;
+  await reload();
+  await panel.getByText('Vencido', { exact: true }).waitFor();
+  assert.equal(await button('Invitar al portal').count(), 0);
+  expired = false;
+  portal = false;
+  await reload();
+  await button('Desvincular correo').waitFor({ state: 'detached' });
+  assert.equal(await button('Invitar al portal').count(), 0);
+  portal = true;
+  await reload();
+  await button('Invitar al portal').waitFor();
   await click('Configuración');
   await click('Pausar sitio');
   await button('Habilitar sitio').waitFor();
