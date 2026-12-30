@@ -276,8 +276,13 @@ export function boardTransaction(TableName, record, session, member, event, regi
       ttl &&
         shot.ttl === ttl &&
         shot.pk === pk &&
-        shot.sk === 'SHOT#' + event.ticket &&
-        event.action === 'report' &&
+        shot.owner === record.owners[event.ticket] &&
+        ((event.action === 'report' && shot.sk === 'SHOT#' + event.ticket) ||
+          (event.action === 'update' &&
+            session.role === 'operator' &&
+            event.status === 'awaiting' &&
+            shot.sk === 'AFTER#' + event.ticket + '#' + event.revision &&
+            record.after?.[event.ticket] === event.revision)) &&
         shot.bytes instanceof Uint8Array &&
         shot.bytes.length <= 245760,
     );
@@ -433,6 +438,7 @@ export function adminTransaction(
       } else {
         items.push(
           { Delete: { TableName, Key: pointer } },
+          { Delete: { TableName, Key: { pk: roster.pk, sk: 'INBOX#' + pointer.sk.slice('LINK#'.length) } } },
           {
             Delete: { TableName, Key: { pk: roster.pk, sk: 'REMINDER#' + pointer.sk.slice('LINK#'.length) } },
           },
@@ -553,7 +559,10 @@ export function acceptTransaction(TableName, { pk, entry, session, previous, reg
   return { TransactItems: items };
 }
 
-export function preferencesTransaction(TableName, { session, grant, pk, window, version, changes, event }) {
+export function preferencesTransaction(
+  TableName,
+  { session, grant, pk, window, version, changes, event, boardVersion },
+) {
   const items = accessChecks(TableName, session, grant, pk, version);
   const required = window
     ? {
@@ -564,8 +573,20 @@ export function preferencesTransaction(TableName, { session, grant, pk, window, 
     : { ConditionExpression: 'attribute_not_exists(pk)' };
   items.push({ ConditionCheck: { TableName, Key: { pk, sk: 'PILOT_WINDOW' }, ...required } });
   const owner = session.manager ? 'team' : hash(pk + '#' + session.sub);
+  if (boardVersion !== undefined) {
+    ensure(session.portal && Number.isSafeInteger(boardVersion) && window);
+    items.push({
+      ConditionCheck: {
+        TableName,
+        Key: { pk, sk: 'BOARD' },
+        ConditionExpression: '#v=:v AND #t=:t',
+        ExpressionAttributeNames: { '#v': 'version', '#t': 'ttl' },
+        ExpressionAttributeValues: { ':v': boardVersion, ':t': window.endsAt },
+      },
+    });
+  }
   const allowed = session.portal
-    ? ['REMINDER#' + session.portal.binding]
+    ? [(boardVersion === undefined ? 'REMINDER#' : 'INBOX#') + session.portal.binding]
     : alertKeys(pk, owner).map((x) => x.sk);
   for (const { key, prior, item } of changes) {
     ensure(key.pk === pk && allowed.includes(key.sk));

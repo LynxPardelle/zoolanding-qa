@@ -2193,3 +2193,87 @@ test('portal reminder consent is project-bound and withdrawn on unlink, includin
   assert.equal(await store.get(key), undefined);
   assert.equal(deliveries.length, 1);
 });
+
+test('inbox is per authenticated binding, survives login, and reopens only changed revisions', async () => {
+  const { call, client, post, manager, link, enter, home, unlink, store, first } = await portalFixture();
+  const a = await call('clients', manager, create);
+  const b = await call('clients', manager, { ...create, alias: 'second', version: 1 });
+  const mine = await post(await client(a));
+  const other = await post(await client(b));
+  await link(manager, a.id, 2);
+  const user = await enter();
+  const mark = (data = {}, code = 200, actor = user) =>
+    call('portal-read', actor, { id: mine.id, revision: 1, read: true, ...data }, { code });
+  const current = async (u) => (await home(u)).projects.find((p) => p.id === project).tickets;
+  assert.equal((await home(user)).inbox, true);
+  assert.equal((await current(user)).length, 1);
+  assert.equal((await current(user))[0].read, false);
+  await mark({ id: other.id }, 404);
+  await mark({ revision: 2 }, 409);
+  await mark({ read: 'yes' }, 400);
+  await mark({}, 403, { ...user, csrf: nonce() });
+  await mark({}, 401, manager);
+  await mark();
+  const again = await enter();
+  assert.equal((await current(again))[0].read, true);
+  await mark({ read: false });
+  assert.equal((await current(again))[0].read, false);
+  await mark();
+  await call('ask', manager, { id: mine.id, revision: 1, question: '¿Cuál opción?' });
+  await mark({}, 409);
+  const changed = (await current(again))[0];
+  assert.ok(!changed.read && changed.waiting && changed.revision === 2);
+  const roster = await store.get({ pk: first.pk, sk: 'ROSTER' });
+  const key = { pk: first.pk, sk: 'INBOX#' + roster.clients[0].portalBinding };
+  assert.ok((await store.get(key)).ttl > seconds());
+  await unlink(manager, a.id, 3);
+  assert.equal(await store.get(key), undefined);
+  await mark({ revision: 2 }, 403);
+});
+
+test('result screenshots belong to one proposal, survive approval, never carry across adjustments', async () => {
+  const { call, store, manager, client, post, link, enter, state, first, reporter } = await portalFixture();
+  const a = await call('clients', manager, create);
+  const sender = await client(a);
+  await link(manager, a.id, 1);
+  const user = await enter(),
+    image = encode(sample());
+  await call('rounds', manager, opening);
+  const { id } = await post(sender, { ...report, screenshot: image, roundId: 1 });
+  const update = (status, revision, fields = {}, code = 200, actor = manager) =>
+    call('update', actor, { ...internal, id, status, revision, ...fields }, { code });
+  const read = (revision, code = 200) =>
+    call('portal-screenshot', user, { id, side: 'after', revision }, { code });
+  await update('doing', 1, { afterScreenshot: image }, 403);
+  await update('doing', 1);
+  await update('verify', 2);
+  const proposed = { summary: proposal, afterScreenshot: image };
+  await update('awaiting', 3, proposed, 403, sender);
+  await update('awaiting', 3, { ...proposed, afterScreenshot: 'bad' }, 400);
+  await update('awaiting', 3, proposed);
+  const detail = await state(user);
+  assert.ok(detail.comparison && detail.tickets[0].hasAfterScreenshot && detail.tickets[0].hasScreenshot);
+  assert.equal((await read(4)).screenshot, image);
+  assert.equal((await call('portal-screenshot', user, { id })).screenshot, image);
+  await read(3, 404);
+  await call('screenshot', reporter, { id, side: 'after', revision: 4 }, { code: 404 });
+  await call('portal-decision', user, { id, decision: 'changes', revision: 4, comment: 'Otra versión.' });
+  await read(5, 404);
+  await update('verify', 5);
+  await update('awaiting', 6, { summary: proposal });
+  await read(7, 404);
+  assert.equal((await state(user)).tickets[0].hasAfterScreenshot, undefined);
+  await update('doing', 7);
+  await update('verify', 8);
+  await update('awaiting', 9, proposed);
+  await call('portal-decision', user, { id, decision: 'approve', revision: 10 });
+  assert.equal((await read(11)).screenshot, image);
+  const record = await store.get({ pk: first.pk, sk: 'BOARD' });
+  assert.equal(record.after[id], 10);
+  assert.ok(!JSON.stringify([record, detail]).includes(image));
+  const file = await store.get({ pk: first.pk, sk: 'AFTER#' + id + '#10' });
+  assert.equal(file.owner, record.owners[id]);
+  assert.equal(file.ttl, record.ttl);
+  await store.put({ ...file, ttl: seconds() - 1 });
+  await read(11, 404);
+});

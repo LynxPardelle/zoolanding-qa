@@ -1,3 +1,4 @@
+import { readIndex } from './inbox.mjs';
 import { Board } from './board.mjs';
 import { publicClients } from './clients.mjs';
 import { REGISTRY, compiled } from './landings.mjs';
@@ -171,9 +172,19 @@ async function summary(store, site, link) {
         .filter((t) => current.owners[t.id] === who)
     : [];
   const last = current && roundView(current, mine, false, false).items.at(-1);
+  const revisions = mine.length ? await readIndex(store, pk, link) : {};
   const tickets = mine.map((t) => {
     const { id, status, updatedAt, waiting, adjustments, approved } = ticketSummary(t);
-    return { id, status, updatedAt, waiting, adjustments, approved };
+    return {
+      id,
+      status,
+      updatedAt,
+      waiting,
+      adjustments,
+      approved,
+      revision: t.revision,
+      read: revisions[id] === t.revision,
+    };
   });
   return {
     id: site.id,
@@ -215,6 +226,7 @@ export async function portalList(store, registry, context, session) {
   await visit(true);
   const end = await context.recheck();
   return {
+    inbox: true,
     csrf: session.csrf,
     expires: session.ttl * 1000,
     ...(partial && { partial: true }),

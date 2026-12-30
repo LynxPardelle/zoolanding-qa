@@ -1,0 +1,63 @@
+.compare,
+.compare-body,
+.compare-images {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.compare {
+  margin-block: 12px;
+}
+.compare [role='status']:empty {
+  display: none;
+}
+.compare-body {
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: #f6faf8;
+  padding: 12px;
+}
+.compare-images {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  align-items: start;
+}
+.compare figure {
+  min-width: 0;
+  margin: 0;
+}
+.compare figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+.compare figcaption span {
+  font-size: 14px;
+  color: var(--quiet);
+}
+.compare-modes {
+  display: flex;
+  gap: 4px;
+  background: #e7f1ed;
+  padding: 4px;
+  border-radius: 12px;
+}
+.compare .compare-modes button {
+  width: auto;
+  flex: 1;
+  font-size: 14px;
+  padding: 8px 2px;
+}
+.compare .compare-modes [aria-pressed='true'] {
+  color: #fff;
+  background: var(--green);
+}
+.compare-body > button {
+  width: fit-content;
+  font-size: 14px;
+}
+.compare .shot-view {
+  margin-block: 0;
+}

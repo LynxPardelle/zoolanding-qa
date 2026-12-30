@@ -1,0 +1,20 @@
+{
+  "name": "@zooberiah/qa",
+  "version": "1.0.0",
+  "description": "Opt-in web QA launcher for registered screens",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "import": "./index.mjs"
+    }
+  },
+  "types": "./index.d.mts",
+  "files": [
+    "index.mjs",
+    "index.d.mts",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "private": true
+}
