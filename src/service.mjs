@@ -1,3 +1,5 @@
+import { markTeam } from './team.mjs';
+import { manageAssistant } from './assistants.mjs';
 import { markRead } from './inbox.mjs';
 import { invitePortal } from './portal-invite.mjs';
 import { reminderEnabled, reminderSettings } from './reminders.mjs';
@@ -118,12 +120,14 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         ensure(method === (portalHome || action === '/api/state' ? 'GET' : 'POST'), denied, 405);
         if (action) path = action;
       }
-      const aggregate = path === '/api/overview';
+      const team = path === '/api/team';
+      const assistants = path === '/api/assistants';
+      const aggregate = path === '/api/overview' || team;
       if (aggregate) {
         ensure(method === 'GET', denied, 405);
         ensure(testing && registry && (!headers.origin || headers.origin === origin), denied, 403);
       }
-      const read = method === 'GET' && (path === '/api/state' || aggregate || portalHome);
+      const read = method === 'GET' && (path === '/api/state' || aggregate || portalHome || assistants);
       ensure(read || method === 'POST', denied, 405);
       if (!read) {
         ensure(
@@ -146,7 +150,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         : parseBody(
             raw,
             path === '/api/configure' ? 120000 : largeReport ? 340000 : 12288,
-            portal && path === '/api/read',
+            (portal && path === '/api/read') || path === '/api/team-read',
           );
       if (largeReport && !Object.hasOwn(body, path === '/api/report' ? 'screenshot' : 'afterScreenshot'))
         ensure(Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
@@ -357,10 +361,18 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           403,
         );
       }
+      if (
+        assistants ||
+        ['/api/assistant-inspect', '/api/assistant-authorize', '/api/assistant-revoke'].includes(path)
+      ) {
+        ensure(testing && manager && !session.invitation && !portal, denied, 403);
+        ensure(assistants ? read : method === 'POST', denied, 405);
+        return json(await manageAssistant({ store, session, grant, member, origin, path, input }));
+      }
       if (aggregate) {
         ensure(manager && !session.invitation, denied, 403);
         await store.limit('OVERVIEW#' + hash(sub), 12);
-        const projects = await overview({ store, registry, now: now() });
+        const projects = await overview({ store, registry, now: now(), team: team ? session : undefined });
         // A multi-project read may outlive a session, permission change or project deadline.
         if (permanent) ensure((await auth.current(session.username)) === sub, denied, 403);
         const [latest, still, sites] = await Promise.all([
@@ -622,6 +634,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
+      if (path === '/api/team-read') {
+        ensure(testing && manager && !portal, denied, 403);
+        return json(await markTeam(ctx, current, input));
+      }
       if (path === '/api/read') {
         ensure(portal, denied, 403);
         return json(await markRead(ctx, current, input));

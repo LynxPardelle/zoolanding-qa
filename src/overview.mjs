@@ -1,3 +1,4 @@
+import { personalIndex, activityOf } from './team.mjs';
 import { Board } from './board.mjs';
 import { publicClients } from './clients.mjs';
 import { compiled, domainName } from './landings.mjs';
@@ -55,7 +56,7 @@ function latestRound(rounds, tickets) {
   return { id, name, release, phase, total: members.length, approved };
 }
 
-async function summarize(store, site, now) {
+async function summarize(store, site, now, team) {
   const result = {
     id: '',
     title: 'Proyecto no disponible',
@@ -109,7 +110,13 @@ async function summarize(store, site, now) {
     valid(
       board && board.ttl === result.endsAt && Array.isArray(board.tickets) && board.tickets.length <= 100,
     );
-    const tickets = new Board(pages, board.tickets, board.lastTicket).list(true).map(ticketSummary);
+    const seen = team ? await personalIndex(store, pk, team) : null;
+    const tickets = new Board(pages, board.tickets, board.lastTicket).list(true).map((t) => {
+      const summary = ticketSummary(t);
+      if (!team) return summary;
+      valid(Number.isSafeInteger(t.revision) && t.revision > 0);
+      return { ...summary, revision: t.revision, read: seen[t.id] === t.revision, activity: activityOf(t) };
+    });
     const round = latestRound(board.rounds, tickets);
     return { ...result, tickets, round };
   } catch {
@@ -118,7 +125,7 @@ async function summarize(store, site, now) {
 }
 
 // The caller supplies the freshly authorized testing registry. Never accept project keys from request data.
-export async function overview({ store, registry, now }) {
+export async function overview({ store, registry, now, team }) {
   valid(Number.isSafeInteger(now) && now >= 0);
   const projects = registry.projects;
   valid(Array.isArray(projects) && projects.length <= 100);
@@ -129,7 +136,7 @@ export async function overview({ store, registry, now }) {
   const jobs = projects.entries();
   async function worker() {
     for (const [index, site] of jobs)
-      results[index] = await summarize(store, ids.get(site?.id) === 1 ? site : null, now);
+      results[index] = await summarize(store, ids.get(site?.id) === 1 ? site : null, now, team);
   }
   await Promise.all(Array.from({ length: Math.min(projects.length, 4) }, worker));
   return results;

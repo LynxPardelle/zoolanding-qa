@@ -17,10 +17,11 @@ const fromLanding = reportEntry && ['project', 'page', 'target', 'width'].every(
 // No identity, session or draft is sent to the landing or persisted in browser storage.
 let accessMode = reportEntry && location.hash === '#portal' ? 'portal' : fromLanding ? 'auto' : 'project';
 const viaPortal = () => accessMode === 'portal';
-let overviewFilters, deadlineTimer;
+const teamView = () => overviewEntry && location.hash === '#notifications';
+let overviewFilters, teamFilters, deadlineTimer, overviewReload;
 if (overviewEntry) {
   document.title = 'Proyectos de QA · ZooBeriah';
-  for (const href of ['/overview.css', '/queue.css']) {
+  for (const href of ['/overview.css', '/queue.css', '/team.css']) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = href;
@@ -392,6 +393,8 @@ function reset() {
   epoch++;
   clearTimeout(deadlineTimer);
   overviewFilters = undefined;
+  teamFilters = undefined;
+  overviewReload = false;
   overviewRoot.replaceChildren();
   overviewRoot.hidden = true;
   q('#report-access').replaceChildren();
@@ -459,7 +462,9 @@ async function api(path, body, key) {
     opt.headers = { 'content-type': 'application/json' };
     if (state) opt.headers['x-qa-csrf'] = state.csrf;
     if (key) opt.headers['idempotency-key'] = key;
-    opt.body = JSON.stringify(viaPortal() && path === 'logout' ? {} : { ...body, project });
+    // Only team notifications may target a different project from the entry site.
+    const payload = overviewEntry && path === 'team-read' ? body : { ...body, project };
+    opt.body = JSON.stringify(viaPortal() && path === 'logout' ? {} : payload);
   }
   if (viaPortal()) {
     if (!['state', 'report', 'answer', 'decision', 'screenshot', 'logout'].includes(path))
@@ -497,6 +502,10 @@ async function run(fn) {
   } finally {
     pending = false;
     q('#loading').hidden = true;
+    if (overviewReload) {
+      overviewReload = false;
+      run(load);
+    }
   }
 }
 function showLogin() {
@@ -531,15 +540,23 @@ function validRoute() {
     width <= 10000
   );
 }
+function refreshOverview() {
+  overviewRoot.replaceChildren();
+  if (pending) overviewReload = true;
+  else run(load);
+}
 async function load() {
   const runId = ++epoch;
-  let result, mountOverview;
+  const notifications = teamView();
+  let result, mountOverview, mountTeam;
   const started = performance.now();
   try {
     if (overviewEntry) {
-      ({ mountOverview } = await import('./overview.js'));
+      document.title = (notifications ? 'Notificaciones del equipo' : 'Proyectos de QA') + ' · ZooBeriah';
+      if (notifications) ({ mountTeam } = await import('./team.js'));
+      else ({ mountOverview } = await import('./overview.js'));
       if (runId !== epoch) return;
-      result = await api('overview');
+      result = await api(notifications ? 'team' : 'overview');
     } else {
       result = await api('state');
       if (runId !== epoch) return;
@@ -624,16 +641,31 @@ async function load() {
   );
   if (overviewEntry) {
     overviewRoot.hidden = false;
-    overviewFilters = mountOverview({ root: overviewRoot, state, filters: overviewFilters });
+    if (notifications) {
+      const current = state;
+      const mark = (input, saved) =>
+        run(async () => {
+          if (current !== state || !teamView()) return;
+          try {
+            const response = await api('team-read', input);
+            if (response.ok !== true) throw new Error();
+            if (current === state && teamView()) saved();
+          } catch (e) {
+            if (current !== state || !teamView()) return;
+            if (e.status !== 404 && e.status !== 409) throw e;
+            await load();
+            if (state)
+              message({ status: 409, message: 'La notificación cambió. Revisa la lista actualizada.' });
+          }
+        });
+      teamFilters = mountTeam({ root: overviewRoot, state, filters: teamFilters, mark });
+    } else overviewFilters = mountOverview({ root: overviewRoot, state, filters: overviewFilters });
     clearTimeout(deadlineTimer);
     const firstExpiry = Math.min(...state.projects.map((p) => p.endsAt).filter((t) => t > state.now));
     if (firstExpiry * 1000 < state.expires)
       deadlineTimer = setTimeout(
-        () => {
-          overviewRoot.replaceChildren();
-          run(load);
-        },
-        Math.max(0, (firstExpiry - state.now) * 1000),
+        refreshOverview,
+        Math.max(0, (firstExpiry - state.now) * 1000 - (performance.now() - started)),
       );
     return;
   }
@@ -641,7 +673,9 @@ async function load() {
   if (testing && state.admin) {
     const all = el('a', 'Todos los proyectos', 'project-home');
     all.href = '/projects?project=' + encodeURIComponent(project);
-    q('#controls').prepend(all);
+    const notices = el('a', 'Notificaciones', 'project-home');
+    notices.href = all.href + '#notifications';
+    q('#controls').prepend(all, notices);
   }
   clearAlerts?.();
   alertsRoot.hidden = !state.alerts;
@@ -1197,7 +1231,11 @@ if (portalChannel)
 // Email apps can reuse an existing tab. A fragment-only navigation does
 // not rerun init. Refresh the authorized list before locating the ticket.
 window.addEventListener('hashchange', () => {
-  if (overviewEntry || !state || !/^#ticket=QA-\d{3}$/.test(location.hash)) return;
+  if (overviewEntry) {
+    if (state || pending || !overviewRoot.hidden) refreshOverview();
+    return;
+  }
+  if (!state || !/^#ticket=QA-\d{3}$/.test(location.hash)) return;
   const replying = editingReply();
   const editing = document.querySelector(
     '#ad-settings:not([hidden]), #qa-alerts-panel:not([hidden]), #personal:not([hidden]), dialog[open], #qa-round-editor:not([hidden])',

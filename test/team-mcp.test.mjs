@@ -1,0 +1,386 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { teamMcp } from '../src/integrations/team-mcp.mjs';
+
+const origin = 'https://qa.example.test';
+const modern = '2026-07-28';
+const first = { project: 'taller', id: 'QA-001', revision: 2 };
+function fixture() {
+  const ticket = {
+    id: first.id,
+    revision: first.revision,
+    status: 'new',
+    impact: 'medium',
+    activity: 'reply',
+    waiting: false,
+    assigned: false,
+    adjustments: false,
+    approved: false,
+    read: false,
+    updatedAt: '2026-04-20T09:15:27.000Z',
+    title: 'Private conversation',
+    assignee: 'Private owner',
+    actual: 'Private issue',
+    note: 'Private note',
+    summary: 'Private summary',
+    evidence: 'Private files',
+    screenshot: 'Private image',
+  };
+  return [
+    { id: 'empty', enabled: true, tickets: [] },
+    {
+      id: 'taller',
+      title: 'Private project',
+      domain: 'private.example.test',
+      enabled: true,
+      tickets: [
+        ticket,
+        { ...ticket, id: 'QA-002', status: 'done', activity: 'approved', approved: true },
+        { ...ticket, id: 'QA-003', status: 'blocked', activity: 'question', waiting: true },
+      ],
+    },
+    {
+      id: 'studio',
+      enabled: false,
+      tickets: [
+        { ...ticket, status: 'doing', impact: 'low', activity: 'adjustments', adjustments: true, read: true },
+        { ...ticket, id: 'QA-002', status: 'blocked', activity: 'blocked' },
+      ],
+    },
+    { id: 'unavailable', enabled: true, unreadable: true, tickets: [ticket] },
+    { id: 'expired', enabled: true, endsAt: 1, tickets: [ticket] },
+  ];
+}
+
+function harness(options = {}) {
+  const calls = [];
+  const context = {
+    origin,
+    snapshot: async () => {
+      calls.push('snapshot');
+      return fixture();
+    },
+    mark: async (args) => {
+      calls.push({ mark: args });
+      return { ok: true, note: 'Private reminder' };
+    },
+    prepare: async (args) => {
+      calls.push({ prepare: args });
+      return {
+        url:
+          origin +
+          '/assistants#project=' +
+          args.project +
+          '&ticket=' +
+          args.id +
+          '&revision=' +
+          args.revision +
+          '&status=' +
+          args.status,
+        title: 'Private',
+      };
+    },
+    ...options,
+  };
+  async function rpc(method, params = {}, headers = {}, id = 1) {
+    const raw = JSON.stringify({ jsonrpc: '2.0', id, method, params });
+    const response = await teamMcp({ ...context, raw, headers });
+    const json = JSON.parse(response.body);
+    assert.equal(json.jsonrpc, '2.0');
+    assert.equal(json.id, id);
+    assert.doesNotMatch(response.body, /private |private\.example|external\.example|session-id|@/i);
+    return { ...json, statusCode: response.statusCode };
+  }
+  const call = async (name, args) => (await rpc('tools/call', { name, arguments: args })).result;
+  return { calls, rpc, call };
+}
+function data(result) {
+  assert.equal(result.isError, false);
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  return result.structuredContent;
+}
+
+test('handshake clients negotiate a supported version, ping, list tools and acknowledge notifications without a board read', async () => {
+  const { rpc, calls } = harness();
+  for (const v of ['2025-03-26', '2025-06-18', '2025-11-25', 'future']) {
+    const { result } = await rpc(
+      'initialize',
+      { protocolVersion: v, capabilities: {}, clientInfo: { name: 'Demo', version: '1' } },
+      {},
+      'request',
+    );
+    assert.deepEqual(result.capabilities, { tools: {} });
+    assert.equal(result.protocolVersion, v === 'future' ? '2025-11-25' : v);
+    assert.equal(result.serverInfo.name, 'zooberiah-qa');
+  }
+  const n = await teamMcp({ raw: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) });
+  assert.equal(n.statusCode, 202);
+  assert.equal(n.body, '');
+  assert.deepEqual((await rpc('ping')).result, {});
+  const { tools } = (await rpc('tools/list')).result;
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    ['qa_list_projects', 'qa_list_tickets'],
+  );
+  assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false && t.annotations.readOnlyHint));
+  assert.equal(
+    (await rpc('tools/call', { name: 'qa_mark_read', arguments: { ...first, read: true } })).error.code,
+    -32602,
+  );
+  assert.equal(
+    (await rpc('tools/call', { name: 'qa_prepare_status', arguments: { ...first, status: 'doing' } })).error
+      .code,
+    -32602,
+  );
+  assert.equal((await rpc('tools/call', { name: 'email' })).error.code, -32602);
+  assert.equal((await rpc('publish')).error.code, -32601);
+  assert.equal(calls.length, 0);
+});
+
+test('current MCP supports stateless discovery and validates all standard header mirrors before dispatch', async () => {
+  const { rpc, calls } = harness({ canWrite: true });
+  const headers = { 'mcp-protocol-version': modern, 'mcp-method': 'server/discover' };
+  const params = {
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': modern,
+      'io.modelcontextprotocol/clientCapabilities': {},
+    },
+  };
+  const { result } = await rpc('server/discover', params, headers);
+  assert.ok(result.supportedVersions.includes(modern));
+  assert.equal(result.resultType, 'complete');
+  assert.equal(result.cacheScope, 'private');
+  assert.equal(result.ttlMs, 0);
+  assert.equal(result._meta['io.modelcontextprotocol/serverInfo'].name, 'zooberiah-qa');
+  const schema = (await rpc('tools/list', params, { ...headers, 'mcp-method': 'tools/list' })).result;
+  assert.equal(schema.tools.length, 4);
+  assert.equal(schema.tools[2].annotations.readOnlyHint, false);
+  assert.deepEqual(schema.tools[3].inputSchema.required, ['project', 'id', 'revision', 'status']);
+  const command = { ...params, name: 'qa_mark_read', arguments: { ...first, read: true } };
+  const mcp = { ...headers, 'mcp-method': 'tools/call', 'mcp-name': command.name };
+  for (const changes of [
+    { 'mcp-name': 'qa_list_tickets' },
+    { 'mcp-name': undefined },
+    { 'mcp-method': 'ping' },
+    { 'mcp-protocol-version': '2025-11-25' },
+  ]) {
+    const e = await rpc('tools/call', command, { ...mcp, ...changes });
+    assert.equal(e.statusCode, 400);
+    assert.equal(e.error.code, -32020);
+  }
+  const badVersion = '2030-01-01';
+  const unsupported = await rpc(
+    'tools/call',
+    { ...command, _meta: { ...params._meta, 'io.modelcontextprotocol/protocolVersion': badVersion } },
+    { ...mcp, 'mcp-protocol-version': badVersion },
+  );
+  assert.equal(unsupported.error.code, -32022);
+  assert.equal(unsupported.error.data.requested, badVersion);
+  assert.deepEqual(unsupported.error.data.supported, result.supportedVersions);
+  assert.equal(calls.length, 0);
+  const encoded = '=?base64?' + Buffer.from(command.name).toString('base64') + '?=';
+  const updated = await rpc('tools/call', command, { ...mcp, 'mcp-name': encoded });
+  assert.equal(updated.result.resultType, 'complete');
+  assert.deepEqual(data(updated.result), { ...first, read: true, ok: true });
+  assert.deepEqual(calls, ['snapshot', { mark: command.arguments }]);
+});
+
+test('project summary includes empty and paused projects, redacts expired and unavailable counts', async () => {
+  const result = data(await harness().call('qa_list_projects'));
+  assert.equal(result.total, 5);
+  assert.equal(result.partial, true);
+  assert.equal(result.unavailable, 2);
+  assert.deepEqual(
+    result.projects.map((p) => [p.project, p.available, p.enabled, p.total, p.pending, p.unread]),
+    [
+      ['empty', true, true, 0, 0, 0],
+      ['taller', true, true, 3, 2, 3],
+      ['studio', true, false, 2, 2, 1],
+      ['unavailable', false, true, null, null, null],
+      ['expired', false, true, null, null, null],
+    ],
+  );
+  assert.equal(result.projects[2].url, origin + '/board?project=studio');
+});
+
+test('prioritized tasks retain project identity and support explicit filters, read flags and bounded pages', async () => {
+  const list = async (args) => data(await harness().call('qa_list_tickets', args));
+  const pending = await list();
+  assert.equal(pending.total, 4);
+  assert.equal(pending.partial, true);
+  assert.deepEqual(
+    pending.tickets.map((t) => t.activity),
+    ['adjustments', 'blocked', 'reply', 'question'],
+  );
+  assert.equal(pending.tickets[0].url, origin + '/board?project=studio#ticket=QA-001');
+  const repeated = await list({ id: 'QA-001' });
+  assert.deepEqual(
+    repeated.tickets.map((t) => t.project),
+    ['studio', 'taller'],
+  );
+  const next = await list({ limit: 2 });
+  assert.equal(next.nextOffset, 2);
+  assert.deepEqual((await list({ offset: next.nextOffset })).tickets, pending.tickets.slice(2));
+  assert.equal((await list({ activity: 'approved' })).total, 1);
+  assert.equal((await list({ status: 'done', project: 'taller' })).total, 1);
+  assert.equal((await list({ project: 'studio', impact: 'low', read: true })).total, 1);
+  assert.equal((await list({ project: 'taller', read: false })).total, 3);
+  assert.equal((await list({ project: 'expired' })).total, 0);
+  assert.equal((await list({ status: 'all' })).total, 5);
+});
+test('rejects malformed and ambiguous RPC, invalid arguments and undeclared operations without touching storage', async () => {
+  const { calls, call } = harness({ canWrite: true });
+  for (const args of [
+    null,
+    0,
+    [],
+    { project: 'NOT REGISTERED' },
+    { id: 'QA-01' },
+    { limit: 0 },
+    { limit: 26 },
+    { limit: 1.5 },
+    { offset: 10001 },
+    { read: 'yes' },
+    { activity: 'secret' },
+    { status: 'publish' },
+    { impact: 'none' },
+    { note: 'a' },
+  ]) {
+    assert.equal((await call('qa_list_tickets', args)).isError, true);
+  }
+  for (const extra of [
+    { read: 1 },
+    { read: 'false' },
+    { read: null },
+    { read: true, id: 1 },
+    { read: true, revision: 0 },
+    { read: true, revision: '2' },
+    { read: true, project: 'taller?x' },
+    { read: true, url: 'https://external.example' },
+  ]) {
+    assert.equal((await call('qa_mark_read', { ...first, ...extra })).isError, true);
+  }
+  for (const status of ['new', 'done', 'awaiting', 'verify\n', true, 123, null]) {
+    assert.equal((await call('qa_prepare_status', { ...first, status })).isError, true);
+  }
+  assert.equal(calls.length, 0);
+  for (const raw of [
+    '{',
+    'null',
+    '[]',
+    '[{}]',
+    '{"id":1,"jsonrpc":"2.0","method":"tools/list","method":"tools/call"}',
+    '{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"qa_mark_read","arguments":{"id":"QA-001","project":"taller","revision":2,"read":true,"read":false}}}',
+    '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"qa_mark_read","arguments":{"id":"QA-001","project":"taller","revision":2,"read":true}}}',
+  ]) {
+    const response = await teamMcp({
+      raw,
+      origin,
+      canWrite: true,
+      snapshot: async () => {
+        calls.push('snapshot');
+        return fixture();
+      },
+    });
+    assert.equal(response.statusCode, 400);
+  }
+  assert.equal((await teamMcp({ raw: 'x'.repeat(33000) })).statusCode, 413);
+  assert.equal(calls.length, 0);
+});
+
+test('only the exact current notification can be marked and invalid transitions never produce a link', async () => {
+  const { call, calls } = harness({ canWrite: true });
+  for (const change of [
+    { revision: 1 },
+    { project: 'unavailable' },
+    { project: 'unknown' },
+    { id: 'QA-999' },
+  ]) {
+    assert.equal((await call('qa_mark_read', { ...first, read: true, ...change })).isError, true);
+  }
+  for (const change of [
+    { revision: 1 },
+    { status: 'verify' },
+    { id: 'QA-002' },
+    { id: 'QA-003' },
+    { project: 'studio' },
+  ]) {
+    assert.equal((await call('qa_prepare_status', { ...first, status: 'doing', ...change })).isError, true);
+  }
+  assert.ok(calls.every((c) => c === 'snapshot'));
+  assert.deepEqual(data(await call('qa_mark_read', { ...first, read: true })), {
+    ...first,
+    read: true,
+    ok: true,
+  });
+  assert.deepEqual(data(await call('qa_mark_read', { ...first, read: false })), {
+    ...first,
+    read: false,
+    ok: true,
+  });
+  const args = { ...first, project: 'studio', status: 'verify' };
+  const review = data(await call('qa_prepare_status', args));
+  assert.deepEqual(review, {
+    ...args,
+    applied: false,
+    requiresConfirmation: true,
+    url: origin + '/assistants#project=studio&ticket=QA-001&revision=2&status=verify',
+  });
+  assert.deepEqual(
+    calls.filter((c) => c !== 'snapshot'),
+    [{ mark: { ...first, read: true } }, { mark: { ...first, read: false } }, { prepare: args }],
+  );
+});
+
+test('a failed callback, substituted URL or invalid metadata cannot leak content or claim success', async () => {
+  const foreign = async () => ({ url: 'https://external.example/Private' });
+  const fail = async () => {
+    throw new Error('Private text');
+  };
+  for (const danger of [
+    { prepare: foreign },
+    { prepare: fail },
+    { snapshot: fail },
+    { origin: 'https://external.example/board' },
+  ]) {
+    const { call } = harness({ canWrite: true, ...danger });
+    assert.equal((await call('qa_prepare_status', { ...first, status: 'doing' })).isError, true);
+  }
+  for (const status of [409, 429, 500]) {
+    const { call } = harness({
+      canWrite: true,
+      mark: async () => {
+        throw Object.assign(new Error('Private text'), { status });
+      },
+    });
+    assert.equal((await call('qa_mark_read', { ...first, read: true })).isError, true);
+  }
+  const projects = fixture();
+  projects[1].tickets[0].activity = 'Private text';
+  projects[2].tickets[0].assigned = 'Private name';
+  projects[0].id = 'Private project';
+  const result = data(await harness({ snapshot: async () => projects }).call('qa_list_tickets'));
+  assert.equal(result.total, 0);
+  assert.equal(result.unavailable, 5);
+});
+
+test('maximum catalog still returns a bounded response with deterministic paging', async () => {
+  const ticket = fixture()[1].tickets[0];
+  const snapshot = async () =>
+    Array.from({ length: 100 }, (_, index) => ({
+      id: 'site-' + String(index).padStart(2, '0'),
+      enabled: true,
+      tickets: Array.from({ length: 100 }, (_, i) => ({
+        ...ticket,
+        id: 'QA-' + String(i + 1).padStart(3, '0'),
+      })),
+    }));
+  const { call } = harness({ snapshot });
+  const last = data(await call('qa_list_tickets', { offset: 9975, limit: 25 }));
+  assert.equal(last.total, 10000);
+  assert.equal(last.tickets.length, 25);
+  assert.equal(last.tickets.at(-1).id, 'QA-100');
+  assert.equal(last.tickets.at(-1).project, 'site-99');
+  assert.equal(last.nextOffset, null);
+  assert.ok(Buffer.byteLength(JSON.stringify(last)) < 16384);
+});
