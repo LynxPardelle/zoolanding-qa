@@ -129,6 +129,10 @@ async function exercise(width) {
             note: '',
             kind: 'change',
             revision: 2,
+            ...(admin && {
+              plan: { due: '2027-04-18', priority: 'high', hasIssue: true, hasPr: true },
+              workVersion: 1,
+            }),
           })),
           ...(admin && {
             admin: {
@@ -202,6 +206,13 @@ async function exercise(width) {
     await page.locator('.oq-link[href*="project=luna"]').click();
     await page.locator('dialog[open]').waitFor();
     assert.match(await page.innerText('#detail'), /Solicitud de Taller Luna/);
+    const summary = 'Prioridad Alta · Fecha 18/04/2027 · Issue · PR';
+    assert.ok((await page.innerText('#detail')).includes(summary));
+    assert.ok((await page.locator('.task').first().innerText()).includes(summary));
+    assert.equal(
+      await page.locator('#detail .project-home').getAttribute('href'),
+      '/projects?project=luna#work/QA-001',
+    );
     await click('Cerrar');
     await page.getByRole('link', { name: 'Todos los proyectos' }).click();
     await page.locator('.op-metrics').waitFor();

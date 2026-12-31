@@ -252,7 +252,14 @@ export function boardTransaction(TableName, record, session, member, event, regi
     {
       Put: {
         TableName,
-        Item: { pk, sk: 'EVENT#' + event.ticket + '#' + event.revision, ...event },
+        Item: {
+          pk,
+          sk:
+            event.workVersion === undefined
+              ? 'EVENT#' + event.ticket + '#' + event.revision
+              : 'WORK#' + event.ticket + '#' + event.workVersion,
+          ...event,
+        },
         ...insert,
       },
     },
@@ -391,6 +398,7 @@ export function adminTransaction(
     grant,
     registry,
     nextRegistry,
+    repoBoard,
     roster,
     prior,
     member,
@@ -477,6 +485,24 @@ export function adminTransaction(
       );
   } else if (nextRegistry) {
     ensure(nextRegistry.version === registry.version + 1);
+    if (repoBoard) {
+      ensure(
+        event.action === 'work-repo' && Number.isSafeInteger(repoBoard.version) && repoBoard.version >= 0,
+      );
+      items.push({
+        ConditionCheck: {
+          TableName,
+          Key: { pk: repoBoard.pk, sk: 'BOARD' },
+          ...(repoBoard.version === 0
+            ? { ConditionExpression: 'attribute_not_exists(pk)' }
+            : {
+                ConditionExpression: '#v = :v',
+                ExpressionAttributeNames: { '#v': 'version' },
+                ExpressionAttributeValues: { ':v': repoBoard.version },
+              }),
+        },
+      });
+    }
     const { Key, ...checks } = registryGuard(TableName, registry.version).ConditionCheck;
     items.push({ Put: { ...checks, Item: nextRegistry } });
   } else {

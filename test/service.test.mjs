@@ -35,7 +35,12 @@ const report = {
 const internal = { assignee: 'Equipo B', note: 'Revisión interna', evidence: 'Vista móvil verificada' };
 const seconds = () => Math.floor(Date.now() / 1000);
 
-function fixture(stage = 'development', send, notify) {
+function fixture(
+  stage = 'development',
+  send,
+  notify,
+  githubFetch = async () => assert.fail('Unexpected GitHub call'),
+) {
   const rows = new Map();
   const counters = new Map();
   const events = [];
@@ -214,7 +219,7 @@ function fixture(stage = 'development', send, notify) {
   grant('ops', 'operator');
   grant('one', 'reporter', 'example');
   grant('ops', 'operator', 'example');
-  const api = createService({ store, auth, origin, stage, send, notify });
+  const api = createService({ store, auth, origin, stage, send, notify, githubFetch });
 
   async function call(name, user, input = {}, options = {}) {
     const { code = 200, headers, ...rest } = options;
@@ -677,8 +682,8 @@ const landing = {
 const create = { action: 'create', alias: 'Cliente-01', days: 7, version: 0 };
 const config = (site) => ({ config: JSON.stringify(site) });
 
-async function administration(send, notify) {
-  const f = fixture('testing', send, notify);
+async function administration(send, notify, githubFetch) {
+  const f = fixture('testing', send, notify, githubFetch);
   await f.store.put({ ...REGISTRY, landingOrigin, projects: [landing], version: 1 });
   const managerGrant = f.grant('admin', 'operator');
   managerGrant.manageLandings = true;
@@ -1693,10 +1698,10 @@ test('overview rechecks the permanent manager identity after reading the boards'
     headers: { origin, 'content-type': 'application/json' },
   });
   assert.equal(login.statusCode, 200);
-  const read = () =>
+  const read = (path = '/api/overview') =>
     api({
       method: 'GET',
-      path: '/api/overview',
+      path,
       query: 'project=' + project,
       headers: {},
       cookies: [login.cookies[0].split(';')[0]],
@@ -1705,6 +1710,10 @@ test('overview rechecks the permanent manager identity after reading the boards'
   assert.equal(allowed.statusCode, 200);
   assert.equal(JSON.parse(allowed.body).projects.length, 1);
   assert.ok(!allowed.body.includes(sub) && !allowed.body.includes(username));
+  const work = await read('/api/work');
+  assert.equal(work.statusCode, 200);
+  assert.equal(JSON.parse(work.body).me, username);
+  assert.ok(!work.body.includes(sub));
   duringOverview(store, () => {
     enabled = false;
   });
@@ -2339,6 +2348,334 @@ test('manager notifications are personal, revision-bound and separate from the c
   assert.equal((await item()).read, false);
 });
 
+const workKey = { id: 'QA-001', revision: 1, workVersion: 0 };
+const workFields = {
+  assignee: 'Coordinación web',
+  due: '2028-02-29',
+  priority: 'high',
+  issue: 'https://github.com/Team/Repo/issues/42',
+  pr: 'https://github.com/Team/API/pull/43',
+};
+const workInput = { ...workKey, ...workFields };
+const repos = 'Team/Repo,Team/API';
+const workItem = async (f, id = project) =>
+  (await teamGet(f, 'work')).projects.find((p) => p.id === id).tickets[0];
+async function workRepos(f, manager = f.manager) {
+  const { registryVersion } = await teamGet(f, 'work');
+  const input = { registryVersion, repos };
+  assert.deepEqual(await f.call('work-repo', manager, input), { ok: true });
+  return input;
+}
+
+test('work access requires a current testing manager, the correct origin and CSRF protection', async () => {
+  const f = await administration();
+  const reporter = await f.login('one');
+  await f.post(reporter);
+  await teamGet(f, 'work', null, 401);
+  await teamGet(fixture(), 'work', null, 403);
+  const writes = [
+    ['work-repo', { registryVersion: 1, repos }],
+    ['work-save', workInput],
+    ['work-sync', workKey],
+  ];
+  for (const user of [reporter, await f.login('ops')]) {
+    await teamGet(f, 'work', user, 403);
+    for (const [route, input] of writes) await f.call(route, user, input, { code: 403 });
+  }
+  for (const [route, input] of writes) {
+    for (const headers of [{ origin: landingOrigin }, { 'x-qa-csrf': 'invalid' }])
+      await f.call(route, f.manager, input, { headers, code: 403 });
+  }
+  duringOverview(f.store, () => {
+    f.managerGrant.manageLandings = false;
+  });
+  await teamGet(f, 'work', f.manager, 403);
+  for (const [route, input] of writes) await f.call(route, f.manager, input, { code: 403 });
+});
+
+test('work is scoped by project, independent of customer impact and dated in Central Time', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2027-05-01T04:30:00Z'));
+  const f = await administration();
+  await f.post(await f.login('one'));
+  const other = { ...landing, domain: 'other.test', id: '', version: 0 };
+  const { project: id } = await f.call('configure', f.manager, config(other));
+  const second = { ...f.manager, project: id };
+  const access = await f.call('clients', second, create);
+  await f.post(await f.client(access, id));
+  const start = await teamGet(f, 'work');
+  assert.equal(start.today, '2027-04-30');
+  assert.ok(start.me && typeof start.me === 'string');
+  assert.equal((await teamGet(f, 'work', await f.login('admin'))).me, start.me);
+  f.grant('other-manager', 'operator').manageLandings = true;
+  assert.notEqual((await teamGet(f, 'work', await f.login('other-manager'))).me, start.me);
+  for (const p of start.projects) {
+    assert.deepEqual(p.repos, []);
+    const [ticket] = p.tickets;
+    assert.equal(ticket.id, workKey.id);
+    assert.equal(ticket.revision, 1);
+    assert.equal(ticket.workVersion, 0);
+    for (const key of [...Object.keys(workFields), 'issueState', 'prState', 'checkedAt'])
+      assert.equal(ticket[key], '', key);
+  }
+  const firstConfig = await workRepos(f, second);
+  await f.call('work-repo', second, firstConfig, { code: 409 });
+  const input = { ...workInput, assignee: start.me };
+  await f.call('work-save', f.manager, input, { code: 400 });
+  assert.deepEqual(await f.call('work-save', second, input), { ok: true });
+  const next = await teamGet(f, 'work');
+  assert.deepEqual(next.projects[0], start.projects[0]);
+  const selected = next.projects.find((p) => p.id === id);
+  assert.deepEqual(selected.repos, repos.split(','));
+  const [item] = selected.tickets;
+  for (const [key, value] of Object.entries(input)) if (key !== 'workVersion') assert.equal(item[key], value);
+  assert.equal(item.workVersion, 1);
+  assert.equal(item.status, 'new');
+  assert.equal(item.impact, report.impact);
+  assert.equal(item.updatedAt, start.projects[1].tickets[0].updatedAt);
+  const [card] = await f.list(second);
+  assert.equal(card.assignee, next.me);
+  assert.deepEqual(card.plan, { due: input.due, priority: 'high', hasIssue: true, hasPr: true });
+  assert.ok(!JSON.stringify(next).includes(report.expected));
+});
+
+test('work updates reject invalid dates, priorities, links and stale board or planning versions', async () => {
+  const f = await administration();
+  await f.post(await f.login('one'));
+  await workRepos(f);
+  const save = (patch, code = 200) => f.call('work-save', f.manager, { ...workInput, ...patch }, { code });
+  for (const patch of [
+    { due: '2027-02-29' },
+    { due: '2028-04-31' },
+    { due: '2028-04-01T00:00:00Z' },
+    { assignee: 'a\nb' },
+    { assignee: 'a'.repeat(61) },
+    { priority: 'urgent' },
+    { issue: 'https://github.com/Team/Other/issues/42' },
+    { issue: workFields.pr },
+    { pr: workFields.issue },
+    { status: 'done' },
+    { prState: 'merged' },
+  ])
+    await save(patch, 400);
+  await save({});
+  await save({ assignee: '' }, 409);
+  const update = { ...internal, id: workKey.id, revision: 1, status: 'doing' };
+  await f.call('update', f.manager, update, { code: 409 });
+  const operator = await f.login('ops');
+  const [scoped] = await f.list(operator);
+  assert.equal(scoped.workVersion, 1);
+  assert.ok(!Object.hasOwn(scoped, 'plan'));
+  assert.equal(scoped.assignee, workFields.assignee);
+  assert.ok(!Object.hasOwn(scoped, 'issue'));
+  await f.call('update', operator, { ...update, workVersion: scoped.workVersion });
+  const updated = await workItem(f);
+  assert.equal(updated.assignee, internal.assignee);
+  assert.equal(updated.revision, 2);
+  assert.equal(updated.due, workFields.due);
+  assert.equal(updated.issue, workFields.issue);
+  await save({ workVersion: updated.workVersion }, 409);
+  await save({
+    revision: 2,
+    workVersion: updated.workVersion,
+    assignee: '',
+    due: '',
+    priority: '',
+    issue: '',
+    pr: '',
+  });
+  const cleared = await workItem(f);
+  for (const key of Object.keys(workFields)) assert.equal(cleared[key], '');
+  assert.equal(cleared.assigned, false);
+  assert.equal(cleared.status, 'doing');
+});
+
+test('internal planning on an approved change leaves the customer history, inbox and email unchanged', async () => {
+  const f = await portalFixture();
+  const access = await f.call('clients', f.manager, create);
+  const user = await f.client(access);
+  await f.link(f.manager, access.id, 1);
+  const viewer = await f.enter();
+  await f.activate(f.manager);
+  await f.activate(user);
+  const { id } = await f.post(user);
+  await propose(f.call, f.manager, id);
+  await f.call('decision', user, { id, revision: 4, decision: 'approve' });
+  const customer = await f.list(user),
+    portal = await f.state(viewer);
+  const inbox = await teamGet(f, 'team');
+  const sent = f.sent.length;
+  await workRepos(f);
+  await f.call('work-save', f.manager, { ...workInput, revision: 5, assignee: '' }, { code: 400 });
+  await f.call('work-save', f.manager, { ...workInput, revision: 5 });
+  assert.deepEqual(await f.list(user), customer);
+  assert.deepEqual((await f.state(viewer)).tickets, portal.tickets);
+  assert.deepEqual((await teamGet(f, 'team')).projects, inbox.projects);
+  assert.equal(f.sent.length, sent);
+  const edited = await workItem(f);
+  assert.equal(edited.assignee, workFields.assignee);
+  assert.ok(edited.approved && edited.status === 'done' && edited.revision === 5);
+  for (const data of [
+    await f.home(viewer),
+    await f.state(viewer),
+    await readOverview(f.call, f.manager),
+    f.events,
+  ])
+    for (const value of [workFields.assignee, workFields.due, 'Team/Repo', 'Team/API'])
+      assert.ok(!JSON.stringify(data).includes(value));
+});
+
+test('work entries disappear at the project deadline and cannot be edited through a valid manager session', async (t) => {
+  let clock = 2_000_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+  const f = await administration();
+  await f.post(await f.login('one'));
+  await workRepos(f);
+  await f.call('work-save', f.manager, workInput);
+  const key = { pk: rootPk, sk: 'BOARD' };
+  const endsAt = seconds() + 10;
+  await f.store.put({ ...(await f.store.get(key)), ttl: endsAt });
+  await f.store.put({ pk: rootPk, sk: 'PILOT_WINDOW', endsAt });
+  duringOverview(f.store, () => {
+    clock = endsAt * 1000;
+  });
+  assert.deepEqual((await teamGet(f, 'work')).projects[0].tickets, []);
+  for (const [route, input] of [
+    ['work-save', workInput],
+    ['work-sync', workKey],
+  ])
+    await f.call(route, f.manager, { ...input, workVersion: 1 }, { code: 410 });
+});
+
+test('GitHub refresh is explicit, versioned, cannot close a task, and clears stale states after relinking', async () => {
+  const requests = [];
+  let fail = false;
+  const githubFetch = async (url, options) => {
+    requests.push({ url, options });
+    if (fail) return Response.json({}, { status: 404 });
+    return Response.json(
+      url.endsWith('/issues/42')
+        ? {
+            url,
+            html_url: workFields.issue,
+            repository_url: 'https://api.github.com/repos/Team/Repo',
+            number: 42,
+            state: 'open',
+            title: 'Not stored',
+          }
+        : {
+            url,
+            html_url: workFields.pr,
+            number: 43,
+            state: 'closed',
+            draft: false,
+            merged: true,
+            base: { repo: { full_name: 'Team/API', private: false } },
+            body: 'Not stored',
+          },
+    );
+  };
+  const f = await administration(undefined, undefined, githubFetch);
+  const keys = [];
+  const save = f.store.save;
+  f.store.save = async (...args) => {
+    const { TransactItems } = boardTransaction('fixture', ...args);
+    const { Put } = TransactItems.find((row) => row.Put?.Item.ticket === workKey.id);
+    assert.equal(Put.ConditionExpression, 'attribute_not_exists(pk)');
+    keys.push(Put.Item.sk);
+    return save(...args);
+  };
+  const user = await f.login('one');
+  await f.post(user);
+  await workRepos(f);
+  await f.call('work-save', f.manager, workInput);
+  const sync = (workVersion, code = 200) =>
+    f.call('work-sync', f.manager, { ...workKey, workVersion }, { code });
+  await sync(0, 409);
+  const initial = await workItem(f);
+  assert.equal(initial.issueState, '');
+  assert.equal(initial.prState, '');
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await sync(1), { ok: true });
+  assert.deepEqual(requests.map((r) => r.url).sort(), [
+    'https://api.github.com/repos/Team/API/pulls/43',
+    'https://api.github.com/repos/Team/Repo/issues/42',
+  ]);
+  for (const { options } of requests) {
+    assert.equal(options.method ?? 'GET', 'GET');
+    assert.equal(options.body, undefined);
+    for (const header of ['authorization', 'cookie'])
+      assert.equal(new Headers(options.headers).has(header), false);
+  }
+  const updated = await workItem(f);
+  assert.equal(updated.workVersion, 2);
+  assert.equal(updated.issueState, 'open');
+  assert.equal(updated.prState, 'merged');
+  assert.ok(Number.isFinite(Date.parse(updated.checkedAt)));
+  assert.equal(updated.status, 'new');
+  assert.equal(updated.revision, 1);
+  assert.ok(!JSON.stringify(await f.store.get({ pk: rootPk, sk: 'BOARD' })).includes('Not stored'));
+  fail = true;
+  await sync(2, 502);
+  assert.deepEqual(await workItem(f), updated);
+  await f.call('work-save', f.manager, { ...workInput, workVersion: 2, issue: '', pr: workFields.pr + '1' });
+  const relinked = await workItem(f);
+  assert.equal(relinked.issueState, '');
+  assert.equal(relinked.prState, '');
+  assert.equal(relinked.checkedAt, '');
+  assert.deepEqual(keys, ['EVENT#QA-001#1', 'WORK#QA-001#1', 'WORK#QA-001#2', 'WORK#QA-001#3']);
+});
+
+test('removing a repository checks linked work and the board version even before the first report', async () => {
+  const f = await administration();
+  const conditions = [];
+  const manage = f.store.manage;
+  f.store.manage = async (options) => {
+    const { TransactItems } = adminTransaction('fixture', options);
+    const guard = TransactItems.find((row) => row.ConditionCheck?.Key.sk === 'BOARD');
+    if (guard) conditions.push(guard.ConditionCheck);
+    return manage(options);
+  };
+  const detach = async (code = 200) => {
+    const { registryVersion } = await teamGet(f, 'work');
+    return f.call('work-repo', f.manager, { registryVersion, repos: 'Team/API' }, { code });
+  };
+  await workRepos(f);
+  await detach();
+  assert.equal(conditions.length, 1);
+  assert.deepEqual(conditions[0].Key, { pk: rootPk, sk: 'BOARD' });
+  assert.equal(conditions[0].ConditionExpression, 'attribute_not_exists(pk)');
+  await f.post(await f.login('one'));
+  await workRepos(f);
+  await f.call('work-save', f.manager, workInput);
+  await detach(409);
+  assert.equal(conditions.length, 1);
+  await f.call('work-save', f.manager, { ...workInput, workVersion: 1, issue: '' });
+  await detach();
+  assert.equal(conditions.length, 2);
+  const current = await f.store.get({ pk: rootPk, sk: 'BOARD' });
+  const guard = conditions[1];
+  assert.deepEqual(guard.Key, { pk: rootPk, sk: 'BOARD' });
+  assert.equal(guard.ConditionExpression, '#v = :v');
+  assert.equal(guard.ExpressionAttributeNames['#v'], 'version');
+  assert.equal(guard.ExpressionAttributeValues[':v'], current.version);
+  assert.equal((await workItem(f)).pr, workFields.pr);
+});
+
+test('a changed manager grant cannot commit an in-flight work edit', async () => {
+  const f = await administration();
+  const user = await f.login('one');
+  await f.post(user);
+  await workRepos(f);
+  const before = await f.list(f.manager);
+  const save = f.store.save;
+  f.store.save = async (...args) => {
+    f.managerGrant.grantVersion = randomUUID();
+    return save(...args);
+  };
+  await f.call('work-save', f.manager, workInput, { code: 409 });
+  assert.deepEqual(await f.list(await f.login('admin')), before);
+});
+
 function external(f, options) {
   return assistantHttp(
     { origin, stage: 'testing', store: f.store },
@@ -2466,8 +2803,13 @@ for (const [provider, uri, mode] of [
         return JSON.parse(r.body).result;
       };
       assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 2 : 4);
+      await workRepos(f);
+      await f.call('work-save', f.manager, workInput);
       const list = await tools(token.access_token, 'qa_list_tickets', {});
       assert.equal(list.structuredContent.tickets[0].id, id);
+      assert.equal(list.structuredContent.tickets[0].assigned, true);
+      for (const value of [workFields.assignee, workFields.due, 'Team/Repo', 'Team/API'])
+        assert.ok(!JSON.stringify(list).includes(value));
       const inputs = { project, id, revision: 1 };
       if (mode === 'manage') {
         const mark = await tools(token.access_token, 'qa_mark_read', { ...inputs, read: true });

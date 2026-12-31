@@ -70,6 +70,9 @@ try {
           '/queue.js',
           '/queue.css',
           '/api/overview?project=zooberiah',
+          '/work.js',
+          '/work.css',
+          '/api/work?project=zooberiah',
         ]
       : []),
     '/qa.css',

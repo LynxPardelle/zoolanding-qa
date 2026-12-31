@@ -200,7 +200,10 @@ export function mountOverview({ root, state, filters }) {
   const notifications = el('a', 'Notificaciones', 'op-board');
   notifications.href = '#notifications';
   notifications.prepend(icon('M18 8a6 6 0 0 0-12 0c0 6-2 7-3 9h18c-1-2-3-3-3-9 M10 21h4'));
-  shortcuts.append(notifications, link('+ Agregar sitio', project, 'new', 'op-create'));
+  const work = el('a', 'Mi trabajo', 'op-board');
+  work.href = '#work';
+  work.prepend(icon('M9 6H5v15h14V6h-4 M9 3h6v5H9z M8 14l3 3 5-6'));
+  shortcuts.append(work, notifications, link('+ Agregar sitio', project, 'new', 'op-create'));
   intro.append(title, shortcuts);
   const summary = el('div', null, 'op-metrics');
   function tasks(selected, task) {

@@ -1,0 +1,407 @@
+// Synthetic manager, projects and GitHub metadata. All requests are intercepted.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { chromium, webkit } from 'playwright-core';
+
+const origin = 'https://qa.example.test';
+const engine = process.argv.includes('--webkit') ? webkit : chromium;
+const browser = await engine.launch(engine === webkit ? {} : { channel: 'chrome' });
+const me = 'qa-equipo';
+const repo = 'ejemplo/taller';
+const issue = 'https://github.com/' + repo + '/issues/21';
+const pr = 'https://github.com/' + repo + '/pull/39';
+const checkedAt = '2026-07-15T20:40:24.000Z';
+const ticket = (n, extra = {}) => ({
+  id: 'QA-' + String(n).padStart(3, '0'),
+  status: 'new',
+  impact: 'medium',
+  context: n === 1 ? 'Inicio · Contactar' : 'Catálogo · Producto ' + n,
+  priority: '',
+  assignee: '',
+  due: '',
+  revision: 3,
+  workVersion: 0,
+  issue: '',
+  pr: '',
+  issueState: '',
+  prState: '',
+  checkedAt: '',
+  updatedAt: checkedAt,
+  expected: 'Solicitud privada',
+  note: 'Nota interna',
+  ...extra,
+});
+const project = (id, title, tickets, extra = {}) => ({
+  id,
+  title,
+  domain: id + '.example.test',
+  enabled: true,
+  pages: 2,
+  clients: { total: 1, active: 1 },
+  round: null,
+  tickets,
+  repos: [],
+  endsAt: null,
+  unreadable: false,
+  ...extra,
+});
+
+async function exercise(width) {
+  const page = await browser.newPage({
+    viewport: { width, height: width === 320 ? 568 : 880 },
+    hasTouch: width < 600,
+    isMobile: width < 600,
+    serviceWorkers: 'block',
+    timezoneId: 'Asia/Tokyo',
+  });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.name));
+  const a = project(
+    'taller',
+    'Taller Ámbar',
+    [
+      ticket(1, {
+        status: 'doing',
+        assignee: me,
+        priority: 'high',
+        due: '2026-07-14',
+        impact: 'high',
+        issue,
+        pr,
+        issueState: 'open',
+        prState: 'draft',
+        checkedAt,
+      }),
+      ticket(2, { status: 'blocked', priority: 'medium', due: '2026-07-15', assignee: 'qa-diseno' }),
+      ticket(3, {
+        status: 'done',
+        priority: 'low',
+        due: '2026-07-10',
+        assignee: me,
+        pr,
+        prState: 'merged',
+        checkedAt,
+      }),
+      ticket(4, { priority: 'low', impact: 'high', due: '2026-07-28' }),
+      ticket(5, { priority: 'high', due: '2026-07-15', assignee: me, status: 'verify', issue }),
+    ],
+    { repos: [repo] },
+  );
+  const b = project('estudio', 'Estudio Norte', [ticket(1)], { enabled: false });
+  const c = project('revista', 'Revista Agua', []);
+  let projects = [a, b, c];
+  const csrf = crypto.randomUUID();
+  let version = 5,
+    writeStatus = 200;
+  const writes = [];
+  const base = origin + '/projects?project=taller#work';
+  const ready = async () => page.locator('#loading').waitFor({ state: 'hidden' });
+  const rows = page.locator('.work-list > li');
+  const tab = (mode) => page.locator('.work-tab[data-view="' + mode + '"]');
+  const row = (p, id) => page.locator('.work-list li[data-project="' + p + '"][data-id="' + id + '"]');
+  const sheet = page.locator('dialog.work-dialog');
+  const edit = async (p, id) => {
+    await row(p, id).locator('.work-edit').click();
+    await sheet.waitFor();
+  };
+  const click = async (name) => {
+    await page.getByRole('button', { name, exact: true }).click();
+    await ready();
+  };
+  const filter = (key, value) => page.locator('.work-filters [name="' + key + '"]').selectOption(value);
+  const field = (name) => sheet.locator('[name="' + name + '"]');
+  const fits = async () => {
+    assert.ok(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <= innerWidth + 1 &&
+          [...document.querySelectorAll('dialog[open]')].every((d) => d.scrollWidth <= d.clientWidth + 1),
+      ),
+    );
+  };
+  const shot = async (name) => {
+    if (process.env.QA_WORK_SHOTS && (width === 1440 || width === 390))
+      await page.screenshot({
+        path: process.env.QA_WORK_SHOTS + '/Mi-trabajo-' + name + '-' + width + '.png',
+      });
+  };
+  await page.route('**/*', async (route) => {
+    const request = route.request(),
+      url = new URL(request.url());
+    try {
+      assert.equal(url.origin, origin);
+      let file = url.pathname.slice(1);
+      if (file === 'favicon.ico') return route.fulfill({ status: 204 });
+      if (file === 'projects') file = 'index.html';
+      if (/^[a-z-]+\.(html|js|css)$/.test(file)) {
+        return route.fulfill({
+          contentType:
+            { html: 'text/html', js: 'application/javascript', css: 'text/css' }[file.split('.')[1]] +
+            '; charset=utf-8',
+          body: readFileSync(new URL('../web/' + file, import.meta.url), 'utf8').replace(
+            '__QA_STAGE__',
+            'testing',
+          ),
+          headers: {
+            'Content-Security-Policy':
+              "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data: blob:",
+          },
+        });
+      }
+      if (file === 'api/work') {
+        assert.equal(request.method(), 'GET');
+        assert.equal(url.search, '?project=taller');
+        return route.fulfill({
+          json: {
+            project: 'taller',
+            stage: 'testing',
+            role: 'operator',
+            csrf,
+            now: Math.floor(Date.now() / 1000),
+            expires: Date.now() + 180000,
+            me,
+            today: '2026-07-15',
+            registryVersion: version,
+            projects,
+          },
+        });
+      }
+      assert.equal(request.method(), 'POST');
+      assert.equal(request.headers()['x-qa-csrf'], csrf);
+      if (file === 'api/logout') return route.fulfill({ json: { ok: true } });
+      const input = request.postDataJSON();
+      writes.push(input);
+      if (writeStatus !== 200)
+        return route.fulfill({
+          status: writeStatus,
+          json: { error: 'Tarea actualizada en otro dispositivo.' },
+        });
+      const p = projects.find((p) => p.id === input.project);
+      if (file === 'api/work-repo') {
+        assert.equal(input.registryVersion, version++);
+        p.repos = input.repos ? input.repos.split(',') : [];
+      } else {
+        const t = p.tickets.find((t) => t.id === input.id);
+        assert.equal(input.revision, t.revision);
+        assert.equal(input.workVersion, t.workVersion);
+        if (file === 'api/work-save') {
+          for (const key of ['assignee', 'due', 'priority', 'issue', 'pr']) t[key] = input[key];
+        } else {
+          assert.equal(file, 'api/work-sync');
+          Object.assign(t, { issueState: 'closed', prState: 'merged', checkedAt });
+        }
+        t.workVersion++;
+      }
+      return route.fulfill({ json: { ok: true } });
+    } catch (e) {
+      errors.push(e.message);
+      return route.fulfill({ status: 500, json: { error: 'Simulación fallida.' } });
+    }
+  });
+  try {
+    await page.goto(base);
+    await rows.first().waitFor();
+    await ready();
+    await fits();
+    assert.equal(await rows.count(), 5);
+    assert.equal(await tab('late').locator('b').innerText(), '1');
+    assert.equal(await tab('today').locator('b').innerText(), '2');
+    assert.equal(await tab('mine').locator('b').innerText(), '2');
+    assert.equal(await tab('done').locator('b').innerText(), '1');
+    assert.equal(await rows.first().getAttribute('data-id'), 'QA-001');
+    assert.equal(
+      await row('estudio', 'QA-001').locator('.work-ticket').getAttribute('href'),
+      '/board?project=estudio#ticket=QA-001',
+    );
+    assert.match(await row('estudio', 'QA-001').innerText(), /En pausa/);
+    assert.doesNotMatch(await page.innerText('.work'), /Solicitud privada|Nota interna/);
+    assert.match(await row('estudio', 'QA-001').innerText(), /Inicio · Contactar/);
+    await shot('pendientes');
+    await tab('mine').click();
+    assert.equal(await rows.count(), 2);
+    await tab('late').click();
+    assert.equal(await rows.count(), 1);
+    await tab('today').click();
+    assert.equal(await rows.count(), 2);
+    await tab('done').click();
+    assert.equal(await rows.count(), 1);
+    await edit('taller', 'QA-003');
+    assert.equal(await field('assignee').getAttribute('required'), '');
+    assert.deepEqual(await field('assignee').evaluate((el) => Array.from(el.list.options, (o) => o.value)), [
+      me,
+      'qa-diseno',
+    ]);
+    await click('Cancelar');
+    await tab('pending').click();
+    if (width <= 720) await click('Filtros y orden');
+    await page.getByRole('searchbox').fill('catalogo');
+    assert.equal(await rows.count(), 3);
+    await page.getByRole('searchbox').fill('');
+    await filter('priority', 'high');
+    assert.equal(await rows.count(), 2);
+    await filter('github', 'open');
+    assert.equal(await rows.count(), 1);
+    await filter('assignee', me);
+    await page.getByRole('searchbox').fill('ambar');
+    await click('Actualizar');
+    assert.equal(await rows.count(), 1);
+    assert.equal(await page.getByRole('searchbox').inputValue(), 'ambar');
+    await fits();
+    await click('Limpiar filtros');
+    await filter('project', 'estudio');
+    assert.equal(await rows.count(), 1);
+    await edit('estudio', 'QA-001');
+    await fits();
+    await click('Asignarme');
+    assert.equal(await field('assignee').inputValue(), me);
+    await field('priority').selectOption('high');
+    await field('due').fill('2026-07-15');
+    page.once('dialog', (d) => d.dismiss());
+    await page.evaluate(() => {
+      location.hash = '#notifications';
+    });
+    await page.waitForFunction((url) => location.href === url, base);
+    assert.equal(await field('due').inputValue(), '2026-07-15');
+    writeStatus = 409;
+    await click('Guardar cambios');
+    await sheet.getByText('Tarea actualizada en otro dispositivo.').waitFor();
+    assert.equal(await field('due').inputValue(), '2026-07-15');
+    page.once('dialog', (d) => d.dismiss());
+    await page.keyboard.press('Escape');
+    assert.ok(await sheet.isVisible());
+    writeStatus = 200;
+    await click('Guardar cambios');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), {
+      project: 'estudio',
+      id: 'QA-001',
+      revision: 3,
+      workVersion: 0,
+      assignee: me,
+      due: '2026-07-15',
+      priority: 'high',
+      issue: '',
+      pr: '',
+    });
+    assert.equal(a.tickets[0].due, '2026-07-14');
+    assert.equal(await rows.count(), 1);
+    await click('Limpiar filtros');
+    await click('Repositorios de GitHub');
+    await fits();
+    await field('project').selectOption('revista');
+    await field('repo1').fill('https://github.com/ejemplo/revista');
+    await click('Guardar repositorios');
+    assert.ok(await sheet.isVisible());
+    await field('repo1').fill('ejemplo/revista');
+    await field('repo2').fill('ejemplo/REVISTA');
+    await click('Guardar repositorios');
+    assert.ok(await sheet.isVisible());
+    page.once('dialog', (d) => d.dismiss());
+    await field('project').selectOption('estudio');
+    assert.equal(await field('project').inputValue(), 'revista');
+    await field('repo2').fill('ejemplo/servicio');
+    await click('Guardar repositorios');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), {
+      project: 'revista',
+      registryVersion: 5,
+      repos: 'ejemplo/revista,ejemplo/servicio',
+    });
+    await edit('taller', 'QA-002');
+    await fits();
+    await shot('editar');
+    const draft = sheet.getByRole('link', { name: /Preparar Issue/ });
+    assert.equal(await draft.getAttribute('rel'), 'noopener noreferrer');
+    const url = new URL(await draft.getAttribute('href'));
+    assert.equal(url.href.split('?')[0], 'https://github.com/' + repo + '/issues/new');
+    assert.deepEqual([...url.searchParams], [['title', 'Cambio QA-002']]);
+    assert.equal(
+      await sheet.getByRole('link', { name: /Preparar PR/ }).getAttribute('href'),
+      'https://github.com/' + repo + '/compare',
+    );
+    const before = writes.length;
+    await field('issue').fill('https://github.com.evil.test/' + repo + '/issues/21');
+    await click('Guardar cambios');
+    assert.equal(writes.length, before);
+    await field('issue').fill(issue);
+    await field('pr').fill('https://github.com/ejemplo/otro/pull/39');
+    await click('Guardar cambios');
+    assert.equal(writes.length, before);
+    await field('pr').fill(pr);
+    await click('Guardar cambios');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), {
+      project: 'taller',
+      id: 'QA-002',
+      revision: 3,
+      workVersion: 0,
+      assignee: 'qa-diseno',
+      priority: 'medium',
+      due: '2026-07-15',
+      issue,
+      pr,
+    });
+    assert.equal(
+      await row('taller', 'QA-002')
+        .getByRole('link', { name: /Issue #21/ })
+        .getAttribute('href'),
+      issue,
+    );
+    await edit('taller', 'QA-002');
+    await field('priority').selectOption('low');
+    const saved = writes.length;
+    await click('Consultar estado en GitHub');
+    assert.equal(writes.length, saved);
+    assert.match(await sheet.locator('.work-error').innerText(), /Guarda los cambios/);
+    await field('priority').selectOption('medium');
+    await click('Consultar estado en GitHub');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), { project: 'taller', id: 'QA-002', revision: 3, workVersion: 1 });
+    assert.match(await row('taller', 'QA-002').innerText(), /PR #39 · Integrado/);
+    await page.goto(base + '/QA-002');
+    await sheet.waitFor();
+    assert.equal(await field('pr').inputValue(), pr);
+    await click('Quitar Issue');
+    await click('Quitar Pull Request');
+    await click('Guardar cambios');
+    await sheet.waitFor({ state: 'detached' });
+    assert.equal(writes.at(-1).pr, '');
+    projects.push(
+      project('libro', 'Edición', [], { unreadable: true }),
+      project('marca', 'Identidad', [], { deferred: true }),
+      project('viejo', 'Proyecto vencido', [], { endsAt: 2 }),
+    );
+    c.tickets = Array.from({ length: 9 }, (_, i) => ticket(i + 1));
+    await click('Actualizar');
+    assert.equal(await rows.count(), 12);
+    assert.match(await page.innerText('.op-partial'), /2 proyectos sin datos/);
+    assert.equal(await page.locator('.op-partial a').getAttribute('href'), '/projects?project=marca#work');
+    assert.doesNotMatch(await page.textContent('.work'), /Proyecto vencido/);
+    await click('Siguiente');
+    assert.equal(await rows.count(), 2);
+    await fits();
+    await click('Anterior');
+    projects = [project('sin-tareas', 'Próximo proyecto', [])];
+    await click('Actualizar');
+    assert.match(await page.innerText('.op-empty'), /configurar los repositorios/);
+    await click('Repositorios de GitHub');
+    assert.equal(await field('project').inputValue(), 'sin-tareas');
+    await click('Cancelar');
+    projects = [];
+    await click('Actualizar');
+    assert.ok(await page.getByText(/No hay proyectos/).isVisible());
+    await click('Salir');
+    await page.locator('#identity:visible').waitFor();
+    assert.equal(await page.locator('.work').count(), 0);
+    assert.deepEqual(errors, []);
+    console.log(engine.name(), width, 'work planning, private links, repository controls and sync OK');
+  } finally {
+    await page.close();
+  }
+}
+try {
+  for (const width of [1440, 390, 320]) await exercise(width);
+} finally {
+  await browser.close();
+}
