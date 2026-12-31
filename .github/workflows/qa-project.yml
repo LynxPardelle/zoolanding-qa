@@ -55,6 +55,8 @@ jobs:
           node test/review-browser.mjs
           node test/queue-browser.mjs
           node test/overview-browser.mjs
+          node test/team-browser.mjs
+          node test/assistants-browser.mjs
           node test/portal-browser.mjs
           node test/portal-report-browser.mjs
           node test/map-browser.mjs

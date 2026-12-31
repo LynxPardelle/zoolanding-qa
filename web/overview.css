@@ -36,6 +36,22 @@ main:has(#overview:not([hidden])) {
 .op-intro p {
   margin: 0;
 }
+.op-intro .op-actions {
+  justify-content: start;
+  gap: 8px;
+}
+.op-intro .op-board {
+  gap: 8px;
+}
+.op-intro svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
 .op-create,
 .op-board,
 .op-link {
@@ -453,6 +469,13 @@ main:has(#overview:not([hidden])) {
   }
 }
 @media (max-width: 365px) {
+  .op-intro .op-board,
+  .op-intro .op-create {
+    padding-inline: 8px;
+  }
+  .op-intro .op-board svg {
+    display: none;
+  }
   .op-metric svg {
     display: none;
   }

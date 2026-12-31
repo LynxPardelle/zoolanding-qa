@@ -132,6 +132,12 @@ export function aws(config) {
       async claimReminder(options) {
         await ddb.send(new TransactWriteCommand(reminderTransaction(TableName, options)));
       },
+      async connect(options) {
+        await ddb.send(new TransactWriteCommand(connectionTransaction(TableName, options)));
+      },
+      async exchange(options) {
+        await ddb.send(new TransactWriteCommand(exchangeTransaction(TableName, options)));
+      },
       async preferences(options) {
         await ddb.send(new TransactWriteCommand(preferencesTransaction(TableName, options)));
       },
@@ -220,6 +226,7 @@ function accessChecks(TableName, session, member, pk, registryVersion) {
     items.push(directoryGuard(TableName, address, version, now));
   }
   if (session.invitation) items.push(invitationGuard(TableName, pk, session));
+  if (session.connector) items.push(connectionGuard(TableName, session.connector));
 
   if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
   return items;
@@ -291,6 +298,80 @@ export function boardTransaction(TableName, record, session, member, event, regi
   if (registryVersion !== undefined) items.push(registryGuard(TableName, registryVersion));
   return { TransactItems: items };
 }
+function connectionGuard(TableName, { pk, sk, version }) {
+  return {
+    ConditionCheck: {
+      TableName,
+      Key: { pk, sk },
+      ConditionExpression: '#v=:v AND #t>:now AND #a=:yes',
+      ExpressionAttributeNames: { '#v': 'version', '#t': 'ttl', '#a': 'active' },
+      ExpressionAttributeValues: { ':v': version, ':now': seconds(), ':yes': true },
+    },
+  };
+}
+
+const insertNew = (TableName, Item) => ({
+  Put: { TableName, Item, ConditionExpression: 'attribute_not_exists(pk)' },
+});
+
+export function connectionTransaction(TableName, { session, grant, link, prior, proof, event }) {
+  ensure(
+    session.manager &&
+      session.role === 'operator' &&
+      !session.connector &&
+      !session.portal &&
+      !session.invitation &&
+      grant.pk === rootPk &&
+      grant.sk === 'MEMBER#' + session.sub &&
+      link.pk === 'CONNECT#' + hash(session.sub) &&
+      link.sub === session.sub &&
+      link.grantVersion === session.grantVersion &&
+      link.active === !!proof &&
+      (!proof || (proof.sk === 'CODE' && proof.connector.version === link.version)),
+  );
+  const changes = accessChecks(TableName, session, grant, rootPk);
+  changes.push(
+    prior
+      ? {
+          Put: {
+            TableName,
+            Item: link,
+            ConditionExpression: '#v=:v',
+            ExpressionAttributeNames: { '#v': 'version' },
+            ExpressionAttributeValues: { ':v': prior },
+          },
+        }
+      : insertNew(TableName, link),
+  );
+  if (proof) changes.push(insertNew(TableName, proof));
+  changes.push(insertNew(TableName, { ...event, pk: link.pk, sk: 'AUDIT#' + crypto.randomUUID() }));
+  return { TransactItems: changes };
+}
+
+export function exchangeTransaction(TableName, { proof, access, refresh }) {
+  ensure(
+    ['CODE', 'REFRESH'].includes(proof.sk) &&
+      access.sk === 'ACCESS' &&
+      access.connector.version === proof.connector.version &&
+      (!refresh || (refresh.sk === 'REFRESH' && refresh.connector.version === proof.connector.version)),
+  );
+  const changes = [
+    connectionGuard(TableName, proof.connector),
+    {
+      Delete: {
+        TableName,
+        Key: { pk: proof.pk, sk: proof.sk },
+        ConditionExpression: '#t>:now AND #v=:v',
+        ExpressionAttributeNames: { '#t': 'ttl', '#v': 'version' },
+        ExpressionAttributeValues: { ':now': seconds(), ':v': proof.version },
+      },
+    },
+    insertNew(TableName, access),
+  ];
+  if (refresh) changes.push(insertNew(TableName, refresh));
+  return { TransactItems: changes };
+}
+
 function registryGuard(TableName, version) {
   return {
     ConditionCheck: {
@@ -574,7 +655,11 @@ export function preferencesTransaction(
   items.push({ ConditionCheck: { TableName, Key: { pk, sk: 'PILOT_WINDOW' }, ...required } });
   const owner = session.manager ? 'team' : hash(pk + '#' + session.sub);
   if (boardVersion !== undefined) {
-    ensure(session.portal && Number.isSafeInteger(boardVersion) && window);
+    ensure(
+      (session.portal || (session.manager && session.role === 'operator')) &&
+        Number.isSafeInteger(boardVersion) &&
+        window,
+    );
     items.push({
       ConditionCheck: {
         TableName,
@@ -587,7 +672,9 @@ export function preferencesTransaction(
   }
   const allowed = session.portal
     ? [(boardVersion === undefined ? 'REMINDER#' : 'INBOX#') + session.portal.binding]
-    : alertKeys(pk, owner).map((x) => x.sk);
+    : boardVersion !== undefined && session.manager
+      ? ['TEAMREAD#' + hash(pk + '#' + session.sub)]
+      : alertKeys(pk, owner).map((x) => x.sk);
   for (const { key, prior, item } of changes) {
     ensure(key.pk === pk && allowed.includes(key.sk));
     const checks = prior

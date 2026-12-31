@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { assistantHttp } from '../src/assistants.mjs';
+import { connectionTransaction, exchangeTransaction } from '../src/aws.mjs';
 import { createService } from '../src/service.mjs';
 import { sample, encode } from './jpeg-fixture.mjs';
 import { noticeMessage } from '../src/mail.mjs';
@@ -59,10 +62,27 @@ function fixture(stage = 'development', send, notify) {
       if (count >= max) throw new Refusal(429, 'Límite de prueba.');
       counters.set(bucket, count + 1);
     },
+    async connect(options) {
+      const { TransactItems } = connectionTransaction('fixture', options);
+      assert.equal(rows.get(key(options.link))?.version, options.prior);
+      for (const { Put } of TransactItems) if (Put) await this.put(Put.Item);
+    },
+    async exchange(options) {
+      const { TransactItems } = exchangeTransaction('fixture', options);
+      assert.equal(rows.get(key(options.proof))?.version, options.proof.version);
+      for (const { Put, Delete } of TransactItems) {
+        if (Delete) await this.drop(Delete.Key);
+        if (Put) await this.put(Put.Item);
+      }
+    },
     async preferences(options) {
       const { TransactItems } = preferencesTransaction('fixture', options);
       const checks = TransactItems.filter((x) => x.ConditionCheck);
-      assert.ok(checks.some((x) => x.ConditionCheck.Key.sk === 'AUTH'));
+      assert.ok(
+        checks.some((x) => x.ConditionCheck.Key.sk === (options.session.connector ? 'ACCESS' : 'AUTH')),
+      );
+      if (options.session.connector)
+        assert.ok(checks.some((x) => x.ConditionCheck.Key.sk === options.session.connector.provider));
       assert.ok(checks.some((x) => x.ConditionCheck.Key.sk === 'PILOT_WINDOW'));
       assert.ok(checks.some((x) => x.ConditionCheck.Key.sk === REGISTRY.sk));
       for (const { key: target, prior } of options.changes)
@@ -2277,3 +2297,169 @@ test('result screenshots belong to one proposal, survive approval, never carry a
   await store.put({ ...file, ttl: seconds() - 1 });
   await read(11, 404);
 });
+
+const teamGet = (f, name, user = f.manager, code = 200) =>
+  f.call(name, user, {}, { method: 'GET', query: 'project=' + project, raw: undefined, code });
+test('manager notifications are personal, revision-bound and separate from the client inbox', async () => {
+  const f = await administration();
+  const reader = await f.login('one'),
+    op = await f.login('ops');
+  const { id } = await f.post(reader);
+  f.grant('second', 'operator').manageLandings = true;
+  const second = await f.login('second');
+  const item = async (user = f.manager) => (await teamGet(f, 'team', user)).projects[0].tickets[0];
+  for (const user of [reader, op]) {
+    await teamGet(f, 'team', user, 403);
+    await teamGet(f, 'assistants', user, 403);
+    await f.call('team-read', user, { id, revision: 1, read: true }, { code: 403 });
+  }
+  assert.equal((await item()).activity, 'new');
+  assert.equal((await item()).read, false);
+  assert.equal((await item()).revision, 1);
+  assert.ok(!JSON.stringify(await item()).includes(report.expected));
+  await f.call('team-read', f.manager, { id, revision: 1, read: 'true' }, { code: 400 });
+  await f.call(
+    'team-read',
+    f.manager,
+    { id, revision: 1, read: true },
+    { headers: { 'x-qa-csrf': 'bad' }, code: 403 },
+  );
+  await f.call('team-read', f.manager, { id, revision: 1, read: true });
+  assert.equal((await item(second)).read, false);
+  assert.equal((await item(await f.login('admin'))).read, true);
+  await f.call('ask', op, { id, revision: 1, question: '¿Cuál eliges?' });
+  assert.equal((await item()).activity, 'question');
+  assert.equal((await item()).read, false);
+  await f.call('team-read', f.manager, { id, revision: 1, read: true }, { code: 409 });
+  await f.call('answer', reader, { id, revision: 2, answer: 'Primero' });
+  assert.equal((await item()).activity, 'reply');
+  assert.equal(Object.hasOwn((await readOverview(f.call, f.manager)).projects[0].tickets[0], 'read'), false);
+  await f.call('team-read', f.manager, { id, revision: 3, read: true });
+  await f.call('team-read', f.manager, { id, revision: 3, read: false });
+  assert.equal((await item()).read, false);
+});
+
+function external(f, options) {
+  return assistantHttp(
+    { origin, stage: 'testing', store: f.store },
+    { path: '/mcp', method: 'POST', ...options },
+  );
+}
+for (const [provider, uri, mode] of [
+  ['ChatGPT', 'https://chatgpt.com/connector_platform_oauth_redirect', 'manage'],
+  ['Claude', 'https://claude.ai/api/mcp/auth_callback', 'manage'],
+  ['Gemini', 'https://oauth-redirect.googleusercontent.com/r/example-project', 'read'],
+  ['Gemini CLI', 'http://localhost:57003/oauth/callback', 'manage'],
+])
+  test(
+    provider + ' authorization is bounded by subject, permissions, issuer, resource and current grant',
+    async () => {
+      const f = await administration();
+      const { id } = await f.post(await f.login('one'));
+      const client = async (redirect) =>
+        external(f, {
+          path: '/oauth/register',
+          headers: { 'content-type': 'application/json' },
+          raw: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: 'none' }),
+        });
+      assert.equal((await client(uri + '?nested=bad')).statusCode, 400);
+      const c = await client(uri);
+      assert.equal(c.statusCode, 201);
+      const client_id = JSON.parse(c.body).client_id;
+      const verifier = nonce(),
+        challenge = createHash('sha256').update(verifier).digest('base64url');
+      const params = {
+        response_type: 'code',
+        redirect_uri: uri,
+        client_id,
+        state: nonce(),
+        code_challenge_method: 'S256',
+        code_challenge: challenge,
+        resource: origin + '/mcp',
+        scope: 'qa.read qa.manage offline_access',
+      };
+      const request = new URLSearchParams(params).toString();
+      const inspect = (options, code) =>
+        f.call(
+          'assistant-inspect',
+          f.manager,
+          { request: new URLSearchParams({ ...params, ...options }).toString() },
+          { code },
+        );
+      for (const bad of [
+        { redirect_uri: 'https://invalid.example.test' },
+        { resource: origin + '/api' },
+        { code_challenge_method: 'plain' },
+        { scope: 'qa.admin' },
+      ])
+        await inspect(bad, 400);
+      await f.call('assistant-inspect', await f.login('one'), { request }, { code: 403 });
+      const data = await inspect({}, 200);
+      assert.equal(data.provider, provider);
+      const allow = async (mode) =>
+        new URL(
+          (await f.call('assistant-authorize', f.manager, { request, version: data.version, mode })).redirect,
+        );
+      assert.equal((await allow('deny')).searchParams.get('error'), 'access_denied');
+      assert.equal((await teamGet(f, 'assistants')).connections.length, 0);
+      const dest = await allow(mode);
+      assert.equal(dest.searchParams.get('iss'), origin);
+      assert.equal(dest.searchParams.get('state'), params.state);
+      const exchange = async (input, expected = 200) => {
+        const r = await external(f, {
+          path: '/oauth/token',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          raw: new URLSearchParams({ client_id, ...input }).toString(),
+        });
+        assert.equal(r.statusCode, expected);
+        return JSON.parse(r.body);
+      };
+      const tokenReq = {
+        grant_type: 'authorization_code',
+        code: dest.searchParams.get('code'),
+        code_verifier: verifier,
+        redirect_uri: uri,
+      };
+      await exchange({ ...tokenReq, code_verifier: nonce() }, 400);
+      const token = await exchange(tokenReq);
+      await exchange(tokenReq, 400);
+      const tools = async (access, name, args, expected = 200) => {
+        const r = await external(f, {
+          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + access },
+          raw: JSON.stringify({
+            id: 1,
+            jsonrpc: '2.0',
+            method: name ? 'tools/call' : 'tools/list',
+            ...(name && { params: { name, arguments: args } }),
+          }),
+        });
+        assert.equal(r.statusCode, expected);
+        assert.ok(!r.body.includes(report.expected));
+        return JSON.parse(r.body).result;
+      };
+      assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 2 : 4);
+      const list = await tools(token.access_token, 'qa_list_tickets', {});
+      assert.equal(list.structuredContent.tickets[0].id, id);
+      const inputs = { project, id, revision: 1 };
+      if (mode === 'manage') {
+        const mark = await tools(token.access_token, 'qa_mark_read', { ...inputs, read: true });
+        assert.equal(mark.structuredContent.ok, true);
+        assert.equal((await teamGet(f, 'team')).projects[0].tickets[0].read, true);
+        const proposal = await tools(token.access_token, 'qa_prepare_status', { ...inputs, status: 'doing' });
+        assert.match(JSON.stringify(proposal), /assistants#project=/);
+        assert.equal((await f.list(f.manager))[0].status, 'new');
+      } else {
+        await tools(token.access_token, 'qa_mark_read', { ...inputs, read: true });
+        assert.equal((await teamGet(f, 'team')).projects[0].tickets[0].read, false);
+      }
+      const renewal = { grant_type: 'refresh_token', refresh_token: token.refresh_token };
+      const next = await exchange(renewal);
+      await exchange(renewal, 400);
+      assert.equal((await tools(next.access_token)).tools.length, mode === 'read' ? 2 : 4);
+      const [link] = (await teamGet(f, 'assistants')).connections;
+      await f.call('assistant-revoke', f.manager, { provider, version: link.version });
+      await tools(next.access_token, null, null, 401);
+      await tools(token.access_token, null, null, 401);
+      await exchange({ ...renewal, refresh_token: next.refresh_token }, 400);
+    },
+  );
