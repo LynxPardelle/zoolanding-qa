@@ -109,7 +109,7 @@ async function inspect(store, origin, raw) {
   const p = form(raw),
     c = await clientById(store, p.client_id);
   ensure(p.response_type === 'code' && p.redirect_uri === c.uri && providerOf(c.uri) === c.provider);
-  ensure(!Object.hasOwn(p, 'resource') || p.resource === origin + '/mcp');
+  ensure(!Object.hasOwn(p, 'resource') || p.resource === origin + '/team-tools');
   ensure(p.code_challenge_method === 'S256' && /^[\w-]{43}$/.test(p.code_challenge ?? ''));
   ensure(p.state && p.state.length <= 4096 && !/[\p{Cc}]/u.test(p.state));
   const requested = p.scope ? permissions(p.scope, c.allowed) : c.allowed;
@@ -210,7 +210,7 @@ export async function manageAssistant({ store, session, grant, member, origin, p
       client,
       challenge,
       connector,
-      audience: origin + '/mcp',
+      audience: origin + '/team-tools',
       ttl: Math.min(ttl, now() + 120),
     });
     dest.searchParams.set('code', code);
@@ -219,7 +219,7 @@ export async function manageAssistant({ store, session, grant, member, origin, p
 }
 
 async function validateGrant({ store, origin, auth }, item) {
-  ensure(fresh(item) && item.audience === origin + '/mcp', denied, 401);
+  ensure(fresh(item) && item.audience === origin + '/team-tools', denied, 401);
   const { pk, sk, version } = item.connector;
   const link = await store.get({ pk, sk });
   ensure(
@@ -264,7 +264,7 @@ async function exchange(deps, raw, authorization) {
   }
   const client = p.client_id,
     c = await clientById(store, client);
-  ensure(!Object.hasOwn(p, 'resource') || p.resource === origin + '/mcp');
+  ensure(!Object.hasOwn(p, 'resource') || p.resource === origin + '/team-tools');
   ensure(!!authorization === (c.method === 'client_secret_basic'));
   if (c.secretHash)
     ensure(
@@ -289,7 +289,7 @@ async function exchange(deps, raw, authorization) {
     rotated = allowed.includes('offline_access') ? nonce() : null;
   const duration = Math.min(link.ttl - now(), 1800);
   ensure(duration > 0);
-  const shared = { client, connector: proof.connector, audience: origin + '/mcp', allowed };
+  const shared = { client, connector: proof.connector, audience: origin + '/team-tools', allowed };
   const access = {
     ...ref('ACCESS', token),
     ...shared,
@@ -378,20 +378,35 @@ const metadata = '/.well-known/oauth-protected-resource';
 const issuerMetadata = '/.well-known/oauth-authorization-server';
 export const externalPaths = new Set([
   metadata,
-  metadata + '/mcp',
+  metadata + '/team-tools',
   issuerMetadata,
   '/oauth/register',
   '/oauth/token',
-  '/mcp',
+  '/team-tools',
 ]);
 
-export async function assistantHttp(deps, { path, method, headers = {}, source = '', raw = '', query = '' }) {
+// HTTP API may deliver form submissions as binary payloads. Keep the same limit for both paths.
+const maxBodyBytes = 16384;
+function gatewayText(body) {
+  ensure(typeof body === 'string' && body.length <= Math.ceil(maxBodyBytes / 3) * 4);
+  const bytes = Buffer.from(body, 'base64');
+  ensure(bytes.length <= maxBodyBytes && bytes.toString('base64') === body);
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+export async function assistantHttp(
+  deps,
+  { path, method, headers = {}, source = '', raw = '', query = '', isBase64Encoded = false },
+) {
   const { store, origin } = deps;
   if (deps.stage !== 'testing' || !externalPaths.has(path)) return json({}, 404);
-  const mcp = path === '/mcp';
+  const mcp = path === '/team-tools';
   const challenge = {
     'www-authenticate':
-      'Bearer resource_metadata="' + origin + metadata + '/mcp", scope="qa.read qa.manage offline_access"',
+      'Bearer resource_metadata="' +
+      origin +
+      metadata +
+      '/team-tools", scope="qa.read qa.manage offline_access"',
   };
   try {
     if (path.startsWith('/.well-known/')) {
@@ -410,7 +425,7 @@ export async function assistantHttp(deps, { path, method, headers = {}, source =
           authorization_response_iss_parameter_supported: true,
         });
       return json({
-        resource: origin + '/mcp',
+        resource: origin + '/team-tools',
         resource_name: 'ZooBeriah QA',
         authorization_servers: [origin],
         scopes_supported: scopes,
@@ -419,7 +434,8 @@ export async function assistantHttp(deps, { path, method, headers = {}, source =
     }
     if (method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
     ensure(!headers.origin || headers.origin === origin, denied, 403);
-    ensure(!query && typeof raw === 'string' && Buffer.byteLength(raw) <= 16384);
+    if (isBase64Encoded) raw = gatewayText(raw);
+    ensure(!query && typeof raw === 'string' && Buffer.byteLength(raw) <= maxBodyBytes);
     if (mcp && !headers.authorization) return json({ error: 'unauthorized' }, 401, challenge);
     const mime = headers['content-type']?.split(';')[0].trim().toLowerCase();
     ensure(
