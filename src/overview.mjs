@@ -1,4 +1,5 @@
 import { personalIndex, activityOf } from './team.mjs';
+import { workFields, workRepos } from './work.mjs';
 import { Board } from './board.mjs';
 import { publicClients } from './clients.mjs';
 import { compiled, domainName } from './landings.mjs';
@@ -56,7 +57,7 @@ function latestRound(rounds, tickets) {
   return { id, name, release, phase, total: members.length, approved };
 }
 
-async function summarize(store, site, now, team) {
+async function summarize(store, site, now, team, workRegistry) {
   const result = {
     id: '',
     title: 'Proyecto no disponible',
@@ -80,6 +81,7 @@ async function summarize(store, site, now, team) {
         site.pages.length <= 25,
     );
     Object.assign(result, { id, title, domain, enabled, pages: site.pages.length });
+    if (workRegistry) result.repos = workRepos(workRegistry, id);
     const { pk, pages } = compiled(site);
     async function get(sk) {
       const row = await store.get({ pk, sk });
@@ -113,6 +115,12 @@ async function summarize(store, site, now, team) {
     const seen = team ? await personalIndex(store, pk, team) : null;
     const tickets = new Board(pages, board.tickets, board.lastTicket).list(true).map((t) => {
       const summary = ticketSummary(t);
+      if (workRegistry) {
+        const page = pages.find((p) => p.id === t.page);
+        const target = page?.targets.find((c) => c.id === t.target);
+        const context = [page?.title, target?.label].filter(Boolean).join(' · ');
+        return { ...summary, ...workFields(board, t, result.repos), context };
+      }
       if (!team) return summary;
       valid(Number.isSafeInteger(t.revision) && t.revision > 0);
       return { ...summary, revision: t.revision, read: seen[t.id] === t.revision, activity: activityOf(t) };
@@ -125,7 +133,7 @@ async function summarize(store, site, now, team) {
 }
 
 // The caller supplies the freshly authorized testing registry. Never accept project keys from request data.
-export async function overview({ store, registry, now, team }) {
+export async function overview({ store, registry, now, team, work }) {
   valid(Number.isSafeInteger(now) && now >= 0);
   const projects = registry.projects;
   valid(Array.isArray(projects) && projects.length <= 100);
@@ -136,7 +144,13 @@ export async function overview({ store, registry, now, team }) {
   const jobs = projects.entries();
   async function worker() {
     for (const [index, site] of jobs)
-      results[index] = await summarize(store, ids.get(site?.id) === 1 ? site : null, now, team);
+      results[index] = await summarize(
+        store,
+        ids.get(site?.id) === 1 ? site : null,
+        now,
+        team,
+        work ? registry : null,
+      );
   }
   await Promise.all(Array.from({ length: Math.min(projects.length, 4) }, worker));
   return results;

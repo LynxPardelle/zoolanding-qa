@@ -18,7 +18,8 @@ const fromLanding = reportEntry && ['project', 'page', 'target', 'width'].every(
 let accessMode = reportEntry && location.hash === '#portal' ? 'portal' : fromLanding ? 'auto' : 'project';
 const viaPortal = () => accessMode === 'portal';
 const teamView = () => overviewEntry && location.hash === '#notifications';
-let overviewFilters, teamFilters, deadlineTimer, overviewReload;
+const workView = () => overviewEntry && /^#work(?:\/(QA-\d{3}))?$/.exec(location.hash);
+let overviewFilters, teamFilters, workFilters, deadlineTimer, overviewReload;
 if (overviewEntry) {
   document.title = 'Proyectos de QA · ZooBeriah';
   for (const href of ['/overview.css', '/queue.css', '/team.css']) {
@@ -394,6 +395,7 @@ function reset() {
   clearTimeout(deadlineTimer);
   overviewFilters = undefined;
   teamFilters = undefined;
+  workFilters = undefined;
   overviewReload = false;
   overviewRoot.replaceChildren();
   overviewRoot.hidden = true;
@@ -462,8 +464,9 @@ async function api(path, body, key) {
     opt.headers = { 'content-type': 'application/json' };
     if (state) opt.headers['x-qa-csrf'] = state.csrf;
     if (key) opt.headers['idempotency-key'] = key;
-    // Only team notifications may target a different project from the entry site.
-    const payload = overviewEntry && path === 'team-read' ? body : { ...body, project };
+    // Aggregate actions target the selected row, never the project that opened the dashboard.
+    const targeted = overviewEntry && ['team-read', 'work-save', 'work-sync', 'work-repo'].includes(path);
+    const payload = targeted ? body : { ...body, project };
     opt.body = JSON.stringify(viaPortal() && path === 'logout' ? {} : payload);
   }
   if (viaPortal()) {
@@ -547,16 +550,27 @@ function refreshOverview() {
 }
 async function load() {
   const runId = ++epoch;
-  const notifications = teamView();
-  let result, mountOverview, mountTeam;
+  const notifications = teamView(),
+    work = workView();
+  let result, mountOverview, mountTeam, mountWork;
   const started = performance.now();
   try {
     if (overviewEntry) {
-      document.title = (notifications ? 'Notificaciones del equipo' : 'Proyectos de QA') + ' · ZooBeriah';
-      if (notifications) ({ mountTeam } = await import('./team.js'));
+      document.title =
+        (work ? 'Mi trabajo' : notifications ? 'Notificaciones del equipo' : 'Proyectos de QA') +
+        ' · ZooBeriah';
+      if (work) {
+        if (!document.querySelector('link[href="/work.css"]')) {
+          const style = document.createElement('link');
+          style.rel = 'stylesheet';
+          style.href = '/work.css';
+          document.head.append(style);
+        }
+        ({ mountWork } = await import('./work.js'));
+      } else if (notifications) ({ mountTeam } = await import('./team.js'));
       else ({ mountOverview } = await import('./overview.js'));
       if (runId !== epoch) return;
-      result = await api(notifications ? 'team' : 'overview');
+      result = await api(work ? 'work' : notifications ? 'team' : 'overview');
     } else {
       result = await api('state');
       if (runId !== epoch) return;
@@ -641,7 +655,45 @@ async function load() {
   );
   if (overviewEntry) {
     overviewRoot.hidden = false;
-    if (notifications) {
+    if (work) {
+      const current = state;
+      const mutate = (path) => async (input) => {
+        if (pending || current !== state || !workView())
+          throw new Error('Actualiza la vista antes de continuar.');
+        let failure,
+          saved = false;
+        await run(async () => {
+          try {
+            const payload =
+              path === 'work-repo' ? { ...input, registryVersion: current.registryVersion } : input;
+            const result = await api(path, payload);
+            if (result.ok !== true) throw new Error();
+            if (current !== state || !workView()) return;
+            saved = true;
+            await load();
+          } catch (e) {
+            if (saved || [401, 403, 410].includes(e.status)) throw e;
+            failure = e.status
+              ? e
+              : new Error('No se confirmó el cambio. Actualiza antes de volver a intentarlo.');
+          }
+        });
+        if (failure) throw failure;
+        return saved;
+      };
+      if (work[1]) {
+        workFilters = { ...workFilters, focus: { project, id: work[1] } };
+        history.replaceState(null, '', location.pathname + location.search + '#work');
+      }
+      workFilters = mountWork({
+        root: overviewRoot,
+        state,
+        filters: workFilters,
+        save: mutate('work-save'),
+        configure: mutate('work-repo'),
+        sync: mutate('work-sync'),
+      });
+    } else if (notifications) {
       const current = state;
       const mark = (input, saved) =>
         run(async () => {
@@ -675,7 +727,9 @@ async function load() {
     all.href = '/projects?project=' + encodeURIComponent(project);
     const notices = el('a', 'Notificaciones', 'project-home');
     notices.href = all.href + '#notifications';
-    q('#controls').prepend(all, notices);
+    const work = el('a', 'Mi trabajo', 'project-home');
+    work.href = all.href + '#work';
+    q('#controls').prepend(all, work, notices);
   }
   clearAlerts?.();
   alertsRoot.hidden = !state.alerts;
@@ -971,11 +1025,25 @@ function board() {
         el('strong', t.expected),
         ...(t.clientAlias ? [el('span', 'Cliente · ' + t.clientAlias, 'by')] : []),
         el('span', labels[t.kind] + ' · ' + (t.assignee || 'Sin asignar'), 'by'),
+        ...planningSummary(t),
       );
       lane.append(card);
     }
     lanes.append(lane);
   }
+}
+function planningSummary({ plan }) {
+  if (!state.admin || !plan) return [];
+  const priority = { high: 'Alta', medium: 'Media', low: 'Baja' }[plan.priority];
+  const text = [
+    priority && 'Prioridad ' + priority,
+    plan.due && 'Fecha ' + plan.due.split('-').reverse().join('/'),
+    plan.hasIssue && 'Issue',
+    plan.hasPr && 'PR',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return text ? [el('span', text, 'by')] : [];
 }
 function inspect(t) {
   const history = t.clarifications || [],
@@ -992,6 +1060,13 @@ function inspect(t) {
     el('p', t.expected),
   );
   if (state.rounds) detail.prepend(el('p', roundLabel(t) + ' · ' + statusLabel(t), 'by'));
+  if (state.admin) {
+    const plan = el('a', 'Planificar y vincular GitHub', 'project-home');
+    plan.href = '/projects?project=' + encodeURIComponent(project) + '#work/' + t.id;
+    plan.rel = 'noopener noreferrer';
+    plan.target = '_blank';
+    detail.append(...planningSummary(t), plan);
+  }
   detail.append(decision(t, true));
   if (locked(t)) detail.append(el('strong', 'Ronda cerrada · Solo lectura'));
   if (t.actual) detail.append(el('strong', 'Resultado actual'), el('p', t.actual));
@@ -1085,7 +1160,12 @@ function inspect(t) {
         return;
       if (text.value.trim())
         throw Object.assign(new Error('Envía o borra la pregunta primero.'), { status: 400 });
-      const body = { id: t.id, revision: t.revision, ...Object.fromEntries(new FormData(edit)) };
+      const body = {
+        id: t.id,
+        revision: t.revision,
+        ...(t.workVersion && { workVersion: t.workVersion }),
+        ...Object.fromEntries(new FormData(edit)),
+      };
       if (resultShot.hidden || body.status !== 'awaiting') return save(body);
       let image;
       try {
@@ -1230,8 +1310,13 @@ if (portalChannel)
   };
 // Email apps can reuse an existing tab. A fragment-only navigation does
 // not rerun init. Refresh the authorized list before locating the ticket.
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', (event) => {
   if (overviewEntry) {
+    const editor = overviewRoot.querySelector('dialog.work-dialog[open]');
+    if (editor && !editor.dispatchEvent(new Event('beforeleave', { cancelable: true }))) {
+      history.replaceState(history.state, '', event.oldURL);
+      return;
+    }
     if (state || pending || !overviewRoot.hidden) refreshOverview();
     return;
   }

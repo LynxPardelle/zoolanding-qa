@@ -1,3 +1,4 @@
+import { boardCapacity, changeWork, configureRepos, fitWorkResponse, workIdentity } from './work.mjs';
 import { markTeam } from './team.mjs';
 import { manageAssistant } from './assistants.mjs';
 import { markRead } from './inbox.mjs';
@@ -75,7 +76,16 @@ async function hasProjectAccess(store, session, site, pk) {
   );
 }
 
-export function createService({ store, auth, origin, stage, send, notify, discovery = discover }) {
+export function createService({
+  store,
+  auth,
+  origin,
+  stage,
+  send,
+  notify,
+  githubFetch,
+  discovery = discover,
+}) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
     let landingHeaders;
     try {
@@ -122,7 +132,8 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       }
       const team = path === '/api/team';
       const assistants = path === '/api/assistants';
-      const aggregate = path === '/api/overview' || team;
+      const work = path === '/api/work';
+      const aggregate = path === '/api/overview' || team || work;
       if (aggregate) {
         ensure(method === 'GET', denied, 405);
         ensure(testing && registry && (!headers.origin || headers.origin === origin), denied, 403);
@@ -372,7 +383,13 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       if (aggregate) {
         ensure(manager && !session.invitation, denied, 403);
         await store.limit('OVERVIEW#' + hash(sub), 12);
-        const projects = await overview({ store, registry, now: now(), team: team ? session : undefined });
+        const projects = await overview({
+          store,
+          registry,
+          now: now(),
+          team: team ? session : undefined,
+          work,
+        });
         // A multi-project read may outlive a session, permission change or project deadline.
         if (permanent) ensure((await auth.current(session.username)) === sub, denied, 403);
         const [latest, still, sites] = await Promise.all([
@@ -414,11 +431,13 @@ export function createService({ store, auth, origin, stage, send, notify, discov
             row.tickets = [];
             row.round = null;
           }
+        if (work) fitWorkResponse(projects, project);
         return json({
           stage,
           role,
           project,
           csrf: session.csrf,
+          ...(work && { registryVersion: registry.version, ...workIdentity(session, timestamp) }),
           now: timestamp,
           expires: Math.min(still.ttl, permanent ? Infinity : latest.ttl) * 1000,
           projects,
@@ -429,6 +448,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         '/api/portal-invite',
         '/api/invite',
         '/api/configure',
+        '/api/work-repo',
         '/api/clients',
         '/api/discover',
         '/api/password',
@@ -540,6 +560,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           }
           return json({ ok: true }, cookie('', 0));
         }
+        if (path === '/api/work-repo') {
+          ensure(testing && manager && !session.invitation && !portal, denied, 403);
+          return json(await configureRepos({ store, session, grant, registry, pk, site, input, audit }));
+        }
         if (path === '/api/configure') {
           exact(input, ['config']);
           const next = configure(registry, input.config, project);
@@ -634,6 +658,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
+      if (path === '/api/work-save' || path === '/api/work-sync') {
+        ensure(testing && manager && !session.invitation && !portal, denied, 403);
+        return json(await changeWork(ctx, current, input, path === '/api/work-sync', githubFetch));
+      }
       if (path === '/api/team-read') {
         ensure(testing && manager && !portal, denied, 403);
         return json(await markTeam(ctx, current, input));
@@ -702,12 +730,24 @@ export function createService({ store, auth, origin, stage, send, notify, discov
             if (current.after[t.id] && ['awaiting', 'done'].includes(t.status)) t.hasAfterScreenshot = true;
         if (followup && current.shots)
           for (const t of tickets) if (current.shots.includes(t.id)) t.hasScreenshot = true;
+        if (operator && current.work) {
+          for (const t of tickets) if (current.work[t.id]) t.workVersion = current.work[t.id].workVersion;
+        }
         let admin;
         if (manager) {
           const roster = await store.get(rosterKey);
           const clients = publicClients(roster);
           const aliases = new Map(roster?.clients.map((c) => [hash(pk + '#' + c.sub), c.alias]));
           for (const t of tickets) {
+            const plan = current.work?.[t.id];
+            if (plan) {
+              t.plan = {
+                due: plan.due,
+                priority: plan.priority,
+                hasIssue: !!plan.issue,
+                hasPr: !!plan.pr,
+              };
+            }
             const alias = aliases.get(current.owners[t.id]);
             if (alias) t.clientAlias = alias;
           }
@@ -828,6 +868,10 @@ export function createService({ store, auth, origin, stage, send, notify, discov
           ensure(operator, denied, 403);
           writable(current, ticket);
           ensure(current.owners[input.id] !== 'integration' || path !== '/api/ask', denied, 409);
+          if (path === '/api/update' && testing) {
+            ensure((input.workVersion ?? 0) === (current.work?.[input.id]?.workVersion ?? 0), conflict, 409);
+            delete input.workVersion;
+          }
           if (path === '/api/update' && Object.hasOwn(input, 'afterScreenshot')) {
             ensure(
               rounds && followup && input.status === 'awaiting' && ticket?.roundId !== undefined,
@@ -851,14 +895,7 @@ export function createService({ store, auth, origin, stage, send, notify, discov
         if (!existing) current.ttl = now() + windowSeconds;
         ensure(current.ttl > now(), expired, 410);
       }
-      ensure(
-        // Reserve the maximum encoded decision for each outstanding proposal.
-        Buffer.byteLength(JSON.stringify(current)) +
-          current.tickets.filter((t) => t.status === 'awaiting').length * 1800 <
-          330000,
-        'Límite del piloto alcanzado. Contacta al equipo.',
-        409,
-      );
+      boardCapacity(current);
       await store.save(
         current,
         session,
