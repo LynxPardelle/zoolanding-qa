@@ -80,6 +80,12 @@ function plain(input, limit = 500) {
   return value.trim();
 }
 
+export function assigneeOf(value) {
+  const assignee = plain(value, 60);
+  ensure(!/[\n\u2028\u2029]/u.test(assignee), 'Indica el responsable en una línea.');
+  return assignee;
+}
+
 function reviewText(input) {
   const text = plain(input);
   // NFC can expand a few characters. Keep stored values within the same bound.
@@ -356,14 +362,13 @@ export class Board {
       'Movimiento de estado no permitido.',
       409,
     );
-    const assignee = plain(input.assignee, 60);
+    const assignee = assigneeOf(input.assignee);
     const note = plain(input.note);
     const supplied = plain(input.evidence);
     const evidence =
       locked || (status === 'doing' && before !== 'doing' && supplied === card.internal.evidence)
         ? ''
         : supplied;
-    ensure(!/[\n\u2028\u2029]/u.test(assignee), 'Indica el responsable en una línea.');
     if (status === 'blocked' && !pending) ensure(note, 'Anota el motivo del bloqueo.');
     if (status === 'done')
       ensure(assignee && note && evidence, 'Para cerrar, indica responsable, nota y evidencia.');

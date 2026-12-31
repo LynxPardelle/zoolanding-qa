@@ -32,6 +32,8 @@ for (const file of [
   'web/overview.js',
   'web/team.js',
   'web/team.css',
+  'web/work.js',
+  'web/work.css',
   'web/assistants.html',
   'web/assistants.js',
   'web/assistants.css',

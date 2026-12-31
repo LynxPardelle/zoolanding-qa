@@ -1,0 +1,218 @@
+import { ensure, exact, denied, hash } from './validation.mjs';
+import { assigneeOf } from './board.mjs';
+import { githubRef, githubState, reposOf } from './integrations/github.mjs';
+
+const central = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'America/Chicago',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+export function workIdentity(session, timestamp) {
+  // Long numeric runs also match the board's phone-number guard. Keep that guard intact.
+  const tag = hash('work#' + session.sub).slice(0, 12);
+  const alias = 'equipo-' + tag.slice(0, 6) + 'x' + tag.slice(6);
+  const me = session.permanent && !/(?:\d-*){10}/.test(session.username) ? session.username : alias;
+  return {
+    me,
+    today: central.format(timestamp * 1000),
+  };
+}
+
+export function workRepos(registry, id) {
+  const list = registry.workRepos;
+  if (!list || !Object.hasOwn(list, id)) return [];
+  const repos = list[id];
+  ensure(Array.isArray(repos) && repos.every((r) => typeof r === 'string' && !r.includes(',')), denied, 503);
+  return reposOf(repos.join(','));
+}
+
+const conflict = 'Otra persona actualizó esta tarea. Actualiza la vista antes de volver a guardar.';
+function dueDate(value) {
+  if (value === '') return '';
+  ensure(
+    typeof value === 'string' &&
+      /^[1-9]\d{3}-\d{2}-\d{2}$/.test(value) &&
+      Number.isFinite(Date.parse(value)) &&
+      new Date(value).toISOString().slice(0, 10) === value,
+    'Indica una fecha de compromiso válida.',
+  );
+  return value;
+}
+function priorityOf(value) {
+  ensure(['', 'high', 'medium', 'low'].includes(value), 'Elige una prioridad de la lista.');
+  return value;
+}
+
+// Planning fields live alongside the private board, never inside its client-facing ticket projection.
+export function workFields(board, ticket, repos) {
+  const w = board.work?.[ticket.id] ?? {};
+  const issue = githubRef(w.issue ?? '', 'issue', repos),
+    pr = githubRef(w.pr ?? '', 'pr', repos);
+  const { issueState = '', prState = '', checkedAt = '', workVersion = 0 } = w;
+  ensure(
+    Number.isSafeInteger(workVersion) &&
+      workVersion >= 0 &&
+      Number.isSafeInteger(ticket.revision) &&
+      ticket.revision > 0,
+    denied,
+    503,
+  );
+  ensure(
+    ['', 'open', 'closed'].includes(issueState) &&
+      ['', 'open', 'closed', 'draft', 'merged'].includes(prState),
+    denied,
+    503,
+  );
+  ensure(
+    checkedAt === '' ||
+      (typeof checkedAt === 'string' &&
+        Number.isFinite(Date.parse(checkedAt)) &&
+        new Date(checkedAt).toISOString() === checkedAt),
+    denied,
+    503,
+  );
+  return {
+    revision: ticket.revision,
+    workVersion,
+    assignee: assigneeOf(ticket.assignee ?? ''),
+    due: dueDate(w.due ?? ''),
+    priority: priorityOf(w.priority ?? ''),
+    issue,
+    pr,
+    issueState,
+    prState,
+    checkedAt,
+  };
+}
+
+// A fresh board version and registry version are checked together when detaching a repository.
+export async function configureRepos({ store, session, grant, registry, pk, site, input, audit }) {
+  exact(input, ['registryVersion', 'repos']);
+  ensure(
+    input.registryVersion === registry.version,
+    'Se actualizó el catálogo de proyectos. Actualiza la vista.',
+    409,
+  );
+  const repos = reposOf(input.repos);
+  let repoBoard;
+  const names = repos.map((repo) => repo.toLowerCase());
+  if (workRepos(registry, site.id).some((r) => !names.includes(r.toLowerCase()))) {
+    const board = await store.get({ pk, sk: 'BOARD' });
+    repoBoard = { pk, version: board?.version ?? 0 };
+    if (board?.ttl > Math.floor(Date.now() / 1000)) {
+      for (const w of Object.values(board.work ?? {})) {
+        for (const type of ['issue', 'pr'])
+          if (w[type]) {
+            ensure(
+              names.some((repo) => w[type].toLowerCase().startsWith('https://github.com/' + repo + '/')),
+              'Hay tareas vinculadas a ese repositorio. Quita sus enlaces primero.',
+              409,
+            );
+          }
+      }
+    }
+  }
+  const workReposMap = { ...registry.workRepos, [site.id]: repos };
+  if (!repos.length) delete workReposMap[site.id];
+  const nextRegistry = { ...registry, workRepos: workReposMap, version: registry.version + 1 };
+  ensure(Buffer.byteLength(JSON.stringify(nextRegistry)) < 295000, 'Capacidad del catálogo alcanzada.', 409);
+  await store.manage({
+    session,
+    grant,
+    registry,
+    nextRegistry,
+    repoBoard,
+    event: { ...audit, action: 'work-repo', project: site.id, version: nextRegistry.version },
+  });
+  return { ok: true };
+}
+
+// Leave room for the API Gateway proxy envelope, including escaped JSON.
+export function fitWorkResponse(projects, entry) {
+  let remaining = 5_500_000;
+  const ordered = [...projects].sort((a, b) => Number(b.id === entry) - Number(a.id === entry));
+  for (const row of ordered) {
+    const bytes = Buffer.byteLength(JSON.stringify(JSON.stringify(row)));
+    if (bytes > remaining && row.tickets.length) {
+      row.deferred = true;
+      row.unreadable = true;
+      row.tickets = [];
+      row.clients = row.round = null;
+    } else remaining -= bytes;
+  }
+}
+
+export function boardCapacity(current) {
+  // Reserve the maximum encoded decision for each outstanding proposal.
+  ensure(
+    Buffer.byteLength(JSON.stringify(current)) +
+      current.tickets.filter((t) => t.status === 'awaiting').length * 1800 <
+      330000,
+    'Límite del piloto alcanzado. Contacta al equipo.',
+    409,
+  );
+}
+
+export async function changeWork(
+  { store, session, grant, registry, site, window, who, auth },
+  board,
+  input,
+  sync,
+  githubFetch,
+) {
+  const target = ['id', 'revision', 'workVersion'];
+  exact(input, sync ? target : [...target, 'assignee', 'priority', 'due', 'issue', 'pr']);
+  ensure(typeof input.id === 'string' && /^QA-\d{3}$/.test(input.id), denied, 404);
+  const ticket = board.tickets.find((t) => t.id === input.id);
+  ensure(ticket, 'No se encontró la tarea.', 404);
+  ensure(board.ttl > Math.floor(Date.now() / 1000) && board.ttl === window?.endsAt, denied, 410);
+  const repos = workRepos(registry, site.id);
+  const prior = workFields(board, ticket, repos);
+  ensure(prior.revision === input.revision && prior.workVersion === input.workVersion, conflict, 409);
+  const { revision, assignee, ...w } = prior;
+  await store.limit('WORK#' + hash(session.sub), 30);
+  if (sync) {
+    ensure(w.issue || w.pr, 'Vincula primero un Issue o Pull Request.');
+    await store.limit('WORK-GITHUB#' + hash(session.sub), 10);
+    const states = await Promise.all(
+      ['issue', 'pr'].map((type) => (w[type] ? githubState(w[type], type, repos, githubFetch) : '')),
+    );
+    [w.issueState, w.prState] = states;
+    w.checkedAt = new Date().toISOString();
+    if (session.permanent) ensure((await auth.current(session.username)) === session.sub, denied, 403);
+  } else {
+    ticket.assignee = assigneeOf(input.assignee);
+    ensure(
+      ticket.assignee || !['awaiting', 'done'].includes(ticket.status),
+      'Mantén un responsable para el trabajo entregado.',
+    );
+    w.priority = priorityOf(input.priority);
+    w.due = dueDate(input.due);
+    const issue = githubRef(input.issue, 'issue', repos),
+      pr = githubRef(input.pr, 'pr', repos);
+    if (issue !== w.issue || pr !== w.pr) {
+      Object.assign(w, { issue, pr, issueState: '', prState: '', checkedAt: '' });
+    }
+  }
+  w.workVersion++;
+  (board.work ??= {})[ticket.id] = w;
+  boardCapacity(board);
+  await store.save(
+    board,
+    session,
+    grant,
+    {
+      actor: who,
+      action: sync ? 'work-sync' : 'work-save',
+      ticket: ticket.id,
+      revision,
+      workVersion: w.workVersion,
+      status: ticket.status,
+      at: new Date().toISOString(),
+      ttl: board.ttl,
+    },
+    registry.version,
+  );
+  return { ok: true };
+}

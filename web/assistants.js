@@ -329,7 +329,15 @@ async function proposal() {
     const { assignee, note, evidence } = t;
     const result = await api(
       'update',
-      { id, revision, status, assignee, note: status === 'blocked' ? reason.value : note, evidence },
+      {
+        id,
+        revision,
+        status,
+        assignee,
+        note: status === 'blocked' ? reason.value : note,
+        evidence,
+        ...(t.workVersion && { workVersion: t.workVersion }),
+      },
       site,
     );
     if (result.id !== id || result.status !== status) throw Error();

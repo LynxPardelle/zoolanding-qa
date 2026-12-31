@@ -68,7 +68,9 @@ export function mountTeam({ root, state, filters, mark }) {
   back.href = location.pathname + location.search;
   const assistants = el('a', 'Conectar asistentes', 'op-board');
   assistants.href = '/assistants';
-  nav.append(back, assistants);
+  const work = el('a', 'Mi trabajo', 'op-board');
+  work.href = '#work';
+  nav.append(back, work, assistants);
   const title = el('h1', 'Notificaciones del equipo');
   title.id = 'team-title';
   const intro = el(
