@@ -2342,9 +2342,34 @@ test('manager notifications are personal, revision-bound and separate from the c
 function external(f, options) {
   return assistantHttp(
     { origin, stage: 'testing', store: f.store },
-    { path: '/mcp', method: 'POST', ...options },
+    { path: '/team-tools', method: 'POST', ...options },
   );
 }
+test('gateway payloads require canonical base64, valid UTF-8 and the same 16 KiB bound', async () => {
+  const f = await administration();
+  const body = JSON.stringify({
+    redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+    token_endpoint_auth_method: 'none',
+  });
+  const register = (raw) =>
+    external(f, {
+      path: '/oauth/register',
+      headers: { 'content-type': 'application/json' },
+      isBase64Encoded: true,
+      raw,
+    });
+  const encoded = Buffer.from(body.padEnd(16384)).toString('base64');
+  assert.equal((await register(encoded)).statusCode, 201);
+  for (const raw of [
+    encoded + '!',
+    encoded.slice(0, -1),
+    Buffer.from(body.padEnd(16385)).toString('base64'),
+    Buffer.from([0xff]).toString('base64'),
+    body,
+  ]) {
+    assert.equal((await register(raw)).statusCode, 400);
+  }
+});
 for (const [provider, uri, mode] of [
   ['ChatGPT', 'https://chatgpt.com/connector_platform_oauth_redirect', 'manage'],
   ['Claude', 'https://claude.ai/api/mcp/auth_callback', 'manage'],
@@ -2375,7 +2400,7 @@ for (const [provider, uri, mode] of [
         state: nonce(),
         code_challenge_method: 'S256',
         code_challenge: challenge,
-        resource: origin + '/mcp',
+        resource: origin + '/team-tools',
         scope: 'qa.read qa.manage offline_access',
       };
       const request = new URLSearchParams(params).toString();
@@ -2409,7 +2434,10 @@ for (const [provider, uri, mode] of [
         const r = await external(f, {
           path: '/oauth/token',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          raw: new URLSearchParams({ client_id, ...input }).toString(),
+          isBase64Encoded: provider === 'Claude',
+          raw: Buffer.from(new URLSearchParams({ client_id, ...input }).toString()).toString(
+            provider === 'Claude' ? 'base64' : 'utf8',
+          ),
         });
         assert.equal(r.statusCode, expected);
         return JSON.parse(r.body);
