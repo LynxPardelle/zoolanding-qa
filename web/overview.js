@@ -196,7 +196,12 @@ export function mountOverview({ root, state, filters }) {
       'op-muted',
     ),
   );
-  intro.append(title, link('+ Agregar sitio', project, 'new', 'op-create'));
+  const shortcuts = el('div', null, 'op-actions');
+  const notifications = el('a', 'Notificaciones', 'op-board');
+  notifications.href = '#notifications';
+  notifications.prepend(icon('M18 8a6 6 0 0 0-12 0c0 6-2 7-3 9h18c-1-2-3-3-3-9 M10 21h4'));
+  shortcuts.append(notifications, link('+ Agregar sitio', project, 'new', 'op-create'));
+  intro.append(title, shortcuts);
   const summary = el('div', null, 'op-metrics');
   function tasks(selected, task) {
     Object.assign(f, defaults, { selected, task, view: 'tasks' });

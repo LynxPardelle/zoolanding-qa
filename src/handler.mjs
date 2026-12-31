@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createService } from './service.mjs';
+import { externalPaths, assistantHttp } from './assistants.mjs';
 import { aws } from './aws.mjs';
 import { REGISTRY, domainName } from './landings.mjs';
 import { scheduledSlot, runReminders } from './reminders.mjs';
@@ -21,6 +22,12 @@ const files = new Map([
   ['/report', 'index.html'],
   ['/board', 'index.html'],
   ['/projects', 'index.html'],
+  ['/assistants', 'assistants.html'],
+  ['/oauth/authorize', 'assistants.html'],
+  ['/assistants.js', 'assistants.js'],
+  ['/assistants.css', 'assistants.css'],
+  ['/team.js', 'team.js'],
+  ['/team.css', 'team.css'],
   ['/portal', 'portal.html'],
   ['/portal.js', 'portal.js'],
   ...['inbox.js', 'inbox.css', 'compare.js', 'compare.css'].map((file) => ['/' + file, file]),
@@ -63,6 +70,12 @@ export async function handler(e, context) {
       '/invite',
       '/invite.js',
       '/projects',
+      '/assistants',
+      '/oauth/authorize',
+      '/assistants.js',
+      '/assistants.css',
+      '/team.js',
+      '/team.css',
       '/portal',
       '/portal.js',
       '/inbox.js',
@@ -115,6 +128,17 @@ export async function handler(e, context) {
       body: JSON.stringify({ service: 'zoolanding-qa', stage: process.env.QA_STAGE }),
     };
   if (path === '/favicon.ico') return { statusCode: 204, headers, body: '' };
+  if (externalPaths.has(path)) {
+    const response = await assistantHttp(deps, {
+      method,
+      path,
+      headers: e.headers || {},
+      source: e.requestContext.http.sourceIp,
+      query: e.rawQueryString,
+      raw: e.isBase64Encoded ? '' : e.body,
+    });
+    return { ...response, headers: { ...headers, ...response.headers } };
+  }
   if (!path.startsWith('/api/')) return { statusCode: 404, headers, body: '' };
   const response = await service({
     method,

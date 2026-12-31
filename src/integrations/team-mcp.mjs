@@ -1,0 +1,407 @@
+// Stateless JSON-RPC over Streamable HTTP. The caller verifies the audience,
+// grant, scopes, HTTP method, origin and media types before invoking this module.
+import { visit } from 'jsonc-parser';
+
+const modern = '2026-07-28';
+const legacy = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const supported = [modern, ...legacy];
+const serverInfo = { name: 'zooberiah-qa', version: '1.0.0', title: 'ZooBeriah QA · Equipo' };
+const capabilities = { tools: {} };
+const instructions =
+  'Consulta pendientes por proyecto y folio. Usa la revisión actual. No infieras contenido privado. El equipo confirma los cambios de estado en el tablero.';
+const statuses = ['new', 'doing', 'blocked', 'verify', 'awaiting', 'done'];
+const impacts = ['high', 'medium', 'low'];
+const activities = [
+  'new',
+  'reply',
+  'adjustments',
+  'approved',
+  'question',
+  'approval',
+  'blocked',
+  'doing',
+  'verify',
+  'done',
+  'updated',
+];
+const moves = {
+  new: ['doing', 'blocked'],
+  doing: ['verify', 'blocked'],
+  blocked: ['doing'],
+  verify: ['doing', 'blocked'],
+};
+const project = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,49}$' };
+const id = { type: 'string', pattern: '^QA-[0-9]{3}$' };
+const revision = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
+const read = { type: 'boolean' };
+const page = {
+  offset: {
+    type: 'integer',
+    minimum: 0,
+    maximum: 10000,
+    description: 'Usa nextOffset de la página anterior.',
+  },
+  limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Hasta 25 resultados. Por defecto, 12.' },
+};
+const tools = [
+  {
+    name: 'qa_list_projects',
+    description:
+      'Lista los proyectos autorizados, incluso en pausa o sin tareas, con totales de reportes, pendientes y avisos sin leer. Los recuentos nulos indican datos no disponibles.',
+    properties: page,
+  },
+  {
+    name: 'qa_list_tickets',
+    description:
+      'Consulta tareas por prioridad y actividad sin texto privado. Distingue folios repetidos por proyecto. Por defecto busca pendientes, o todos los estados si filtras por folio, lectura o actividad. Si partial es verdadero faltan datos.',
+    properties: {
+      project,
+      id,
+      status: { type: 'string', enum: ['all', 'pending', ...statuses] },
+      impact: { type: 'string', enum: impacts },
+      activity: { type: 'string', enum: activities },
+      read,
+      ...page,
+    },
+  },
+  {
+    name: 'qa_mark_read',
+    description:
+      'Marca como leída o sin leer una notificación de la cuenta vinculada solo si sigue vigente esa revisión. No cambia el estado del reporte.',
+    properties: { project, id, revision, read },
+    manage: true,
+    mutation: true,
+  },
+  {
+    name: 'qa_prepare_status',
+    description:
+      'Genera un enlace para revisar un cambio de estado en el tablero. El usuario deberá abrirlo y confirmar. Esta herramienta no guarda cambios ni envía avisos.',
+    properties: { project, id, revision, status: { type: 'string', enum: ['doing', 'blocked', 'verify'] } },
+    manage: true,
+  },
+];
+
+function describe({ name, description, properties, manage, mutation }) {
+  return {
+    name,
+    description,
+    inputSchema: {
+      type: 'object',
+      properties,
+      required: manage ? Object.keys(properties) : [],
+      additionalProperties: false,
+    },
+    _meta: { securitySchemes: [{ type: 'oauth2', scopes: manage ? ['qa.read', 'qa.manage'] : ['qa.read'] }] },
+    annotations: {
+      readOnlyHint: !mutation,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  };
+}
+
+const record = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const matches = (x, schema) => {
+  if (schema.type === 'integer') return Number.isSafeInteger(x) && x >= schema.minimum && x <= schema.maximum;
+  if (schema.type === 'boolean') return typeof x === 'boolean';
+  return (
+    typeof x === 'string' && (schema.enum ? schema.enum.includes(x) : new RegExp(schema.pattern).test(x))
+  );
+};
+
+function validArguments({ properties, manage }, args) {
+  return (
+    record(args) &&
+    (!manage || Object.keys(args).length === Object.keys(properties).length) &&
+    Object.entries(args).every(
+      ([key, value]) => Object.hasOwn(properties, key) && matches(value, properties[key]),
+    )
+  );
+}
+
+// Return only typed metadata, never stored strings such as title, comments,
+// assignee, domain or a URL supplied by a client. Invalid boards fail closed.
+function validTicket(t) {
+  return (
+    record(t) &&
+    matches(t.id, id) &&
+    matches(t.revision, revision) &&
+    statuses.includes(t.status) &&
+    impacts.includes(t.impact) &&
+    activities.includes(t.activity) &&
+    [t.read, t.assigned, t.waiting, t.adjustments, t.approved].every((v) => typeof v === 'boolean') &&
+    typeof t.updatedAt === 'string' &&
+    Number.isFinite(Date.parse(t.updatedAt)) &&
+    new Date(t.updatedAt).toISOString() === t.updatedAt
+  );
+}
+
+function projectRows(source, origin) {
+  if (!Array.isArray(source) || source.length > 100) throw Error();
+  const ids = new Set();
+  let unavailable = 0;
+  const projects = [],
+    tickets = [];
+  const now = Math.floor(Date.now() / 1000);
+  for (const p of source) {
+    if (!matches(p?.id, project)) {
+      unavailable++;
+      continue;
+    }
+    if (ids.has(p.id)) throw Error();
+    ids.add(p.id);
+    const url = origin + '/board?project=' + p.id;
+    const rows = p.tickets;
+    const available =
+      !p.unreadable &&
+      (p.endsAt == null || (Number.isSafeInteger(p.endsAt) && p.endsAt > now)) &&
+      Array.isArray(rows) &&
+      rows.length <= 100 &&
+      rows.every(validTicket) &&
+      new Set(rows.map((t) => t.id)).size === rows.length;
+    if (!available) unavailable++;
+    projects.push({
+      project: p.id,
+      enabled: p.enabled === true,
+      available,
+      url,
+      total: available ? rows.length : null,
+      pending: available ? rows.filter((t) => t.status !== 'done').length : null,
+      unread: available ? rows.filter((t) => !t.read).length : null,
+    });
+    if (available)
+      for (const t of rows) {
+        const {
+          id,
+          revision,
+          status,
+          impact,
+          activity,
+          read,
+          assigned,
+          waiting,
+          adjustments,
+          approved,
+          updatedAt,
+        } = t;
+        tickets.push({
+          project: p.id,
+          id,
+          revision,
+          status,
+          impact,
+          activity,
+          read,
+          assigned,
+          waiting,
+          adjustments,
+          approved,
+          updatedAt,
+          url: url + '#ticket=' + id,
+        });
+      }
+  }
+  return { projects, tickets, unavailable };
+}
+
+// Keep the work queue's ordering (web/queue.js). A notification being unread
+// is independent of whether the next action belongs to a client.
+function rank(t) {
+  const bucket =
+    t.status === 'done'
+      ? 5
+      : t.waiting || t.status === 'awaiting'
+        ? 4
+        : t.adjustments
+          ? 0
+          : t.status === 'blocked'
+            ? 1
+            : t.status === 'new'
+              ? 2
+              : 3;
+  return bucket * impacts.length + impacts.indexOf(t.impact);
+}
+
+function list(result, args, key) {
+  const {
+    offset = 0,
+    limit = 12,
+    status = args.id || args.activity || args.read !== undefined ? 'all' : 'pending',
+    ...filters
+  } = args;
+  let rows = result.projects;
+  if (key === 'tickets') {
+    rows = result.tickets
+      .filter(
+        (t) =>
+          (status === 'all' || (status === 'pending' ? t.status !== 'done' : status === t.status)) &&
+          Object.entries(filters).every(([k, v]) => t[k] === v),
+      )
+      .sort(
+        (a, b) =>
+          rank(a) - rank(b) ||
+          b.updatedAt.localeCompare(a.updatedAt) ||
+          a.project.localeCompare(b.project) ||
+          a.id.localeCompare(b.id),
+      );
+  }
+  return {
+    [key]: rows.slice(offset, offset + limit),
+    total: rows.length,
+    nextOffset: offset + limit < rows.length ? offset + limit : null,
+    partial: result.unavailable > 0,
+    unavailable: result.unavailable,
+  };
+}
+
+function failed(text) {
+  return { isError: true, content: [{ type: 'text', text }] };
+}
+function complete(data) {
+  return { isError: false, structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
+}
+const stale = 'El reporte cambió o ya no está disponible. Actualiza los pendientes antes de continuar.';
+async function execute(tool, args, { origin, snapshot, mark, prepare }) {
+  if (!validArguments(tool, args))
+    return failed('Revisa los campos y los valores indicados para esta herramienta.');
+  try {
+    const url = new URL(origin);
+    if (url.origin !== origin || url.protocol !== 'https:') throw Error();
+    const result = projectRows(await snapshot(), origin);
+    if (!tool.manage)
+      return complete(list(result, args, tool.name === 'qa_list_projects' ? 'projects' : 'tickets'));
+    const ticket = result.tickets.find((t) => t.project === args.project && t.id === args.id);
+    if (!ticket || ticket.revision !== args.revision) return failed(stale);
+    if (tool.name === 'qa_mark_read') {
+      if ((await mark(args))?.ok !== true) throw Error();
+      return complete({ ...args, ok: true });
+    }
+    if (ticket.waiting || !moves[ticket.status]?.includes(args.status))
+      return failed(
+        'Esta transición no está disponible. Revisa el estado y las preguntas pendientes en el tablero.',
+      );
+    const review =
+      origin +
+      '/assistants#project=' +
+      args.project +
+      '&ticket=' +
+      args.id +
+      '&revision=' +
+      args.revision +
+      '&status=' +
+      args.status;
+    if ((await prepare(args))?.url !== review) throw Error();
+    return complete({ ...args, url: review, requiresConfirmation: true, applied: false });
+  } catch (e) {
+    if (e?.status === 409) return failed(stale);
+    if (e?.status === 429)
+      return failed('Demasiadas consultas. Espera un minuto antes de volver a intentar.');
+    return failed('No se pudo verificar la operación. Comprueba tu acceso y actualiza el tablero.');
+  }
+}
+
+// JSON.parse alone silently keeps the last duplicate key. Reject ambiguous
+// requests before checking a tool name, revision, status or permission.
+function parse(raw) {
+  const value = JSON.parse(raw);
+  const fields = [];
+  visit(raw, {
+    onObjectBegin() {
+      fields.push(new Set());
+    },
+    onObjectProperty(name) {
+      const keys = fields.at(-1);
+      if (keys.has(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) throw Error();
+      keys.add(name);
+    },
+    onObjectEnd() {
+      fields.pop();
+    },
+  });
+  return value;
+}
+
+function json(statusCode, body) {
+  return {
+    statusCode,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(body),
+  };
+}
+
+function sameHeader(value, expected) {
+  if (typeof expected !== 'string' || typeof value !== 'string') return false;
+  // Streamable HTTP permits an ASCII sentinel around base64-encoded names.
+  const encoded = /^=\?base64\?([A-Za-z0-9+/]+=*)\?=$/.exec(value);
+  return encoded ? Buffer.from(expected, 'utf8').toString('base64') === encoded[1] : value === expected;
+}
+
+export async function teamMcp(context) {
+  const { raw, headers = {}, canWrite } = context;
+  let message;
+  if (typeof raw !== 'string' || Buffer.byteLength(raw) > 32768)
+    return json(413, { jsonrpc: '2.0', error: { code: -32600, message: 'Invalid request' } });
+  try {
+    message = parse(raw);
+  } catch {
+    return json(400, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' } });
+  }
+  const { id, method, params = {} } = message ?? {};
+  const validId = Number.isSafeInteger(id) || (typeof id === 'string' && id.length <= 256);
+  const envelope = { jsonrpc: '2.0', ...(validId && { id }) };
+  const error = (code, message, status = 200, data) =>
+    json(status, { ...envelope, error: { code, message, ...(data && { data }) } });
+  if (
+    !record(message) ||
+    message.jsonrpc !== '2.0' ||
+    typeof method !== 'string' ||
+    !record(params) ||
+    !Object.keys(message).every((k) => ['jsonrpc', 'id', 'method', 'params'].includes(k)) ||
+    (!validId && !(id === undefined && method.startsWith('notifications/')))
+  )
+    return error(-32600, 'Invalid Request', 400);
+  const version = headers['mcp-protocol-version'];
+  const declared = params._meta?.['io.modelcontextprotocol/protocolVersion'];
+  const mismatch = () => error(-32020, 'Header mismatch', 400);
+  const current = version === modern;
+  if ((declared !== undefined || current) && version !== declared) return mismatch();
+  if (version !== undefined && !supported.includes(version)) {
+    const requested = typeof version === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(version) ? version : '';
+    return error(-32022, 'Unsupported protocol version', 400, { supported, requested });
+  }
+  if ((current || headers['mcp-method'] !== undefined) && method !== headers['mcp-method']) return mismatch();
+  if ((current && method === 'tools/call') || headers['mcp-name'] !== undefined)
+    if (!sameHeader(headers['mcp-name'], params.name)) return mismatch();
+  if (current && !record(params._meta?.['io.modelcontextprotocol/clientCapabilities']))
+    return error(-32602, 'Invalid params', 400);
+  if (!validId) return { statusCode: 202, body: '' };
+  const result = (value, cacheable = false) =>
+    json(200, {
+      ...envelope,
+      result: current
+        ? {
+            resultType: 'complete',
+            _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo },
+            ...(cacheable && { cacheScope: 'private', ttlMs: 0 }),
+            ...value,
+          }
+        : value,
+    });
+  const unknown = () => error(-32601, 'Method not found', current ? 404 : 200);
+  if (method === 'initialize' && !current) {
+    if (typeof params.protocolVersion !== 'string') return error(-32602, 'Invalid params');
+    const protocolVersion = legacy.includes(params.protocolVersion) ? params.protocolVersion : legacy[0];
+    return result({ protocolVersion, capabilities, serverInfo, instructions });
+  }
+  if (method === 'server/discover' && current)
+    return result({ supportedVersions: supported, capabilities, instructions }, true);
+  if (method === 'ping') return result({});
+  const allowed = tools.filter((tool) => canWrite === true || !tool.manage);
+  if (method === 'tools/list') return result({ tools: allowed.map(describe) }, true);
+  if (method !== 'tools/call') return unknown();
+  const tool = allowed.find((t) => t.name === params.name);
+  if (!tool || !Object.keys(params).every((k) => ['name', 'arguments', '_meta'].includes(k)))
+    return error(-32602, 'Invalid params');
+  return result(await execute(tool, params.arguments === undefined ? {} : params.arguments, context));
+}
