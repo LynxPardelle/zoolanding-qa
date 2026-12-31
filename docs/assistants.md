@@ -2,7 +2,7 @@
 
 ## Connect
 
-Use the public HTTPS origin of the QA testing service with the path `/mcp`. Copy it from **Conectar asistentes** on the [team notification screen](team.md). The manager page is `/assistants`. This is a separate grant from [customer proposals](solicitudes.md). Never paste a QA password, login code, session, token or private screenshot in a chat.
+Use the public HTTPS origin of the QA testing service with the path `/team-tools`. Copy it from **Conectar asistentes** on the [team notification screen](team.md). The manager page is `/assistants`. This is a separate grant from [customer proposals](solicitudes.md). Never paste a QA password, login code, session, token or private screenshot in a chat.
 
 1. Open the QA board in your browser and sign in as a manager. Check the environment and the projects available to that manager. The authorization covers the entire managed registry, including paused and newly added projects.
 2. In the chosen assistant add the remote HTTPS server. Select OAuth and automatic registration (DCR). Use a personal, authorized account. Your organization may restrict custom servers or require administrator approval.
@@ -29,7 +29,7 @@ Tool results exclude customer text, internal notes, assignment names, images, id
 
 ## Operations
 
-The testing handler exposes protected-resource metadata at `/.well-known/oauth-protected-resource/mcp` and root, issuer metadata at `/.well-known/oauth-authorization-server`, and DCR, consent and exchange under `/oauth`. Only pre-approved redirect forms are registered and the exact URI must match. It uses S256 PKCE, one-use codes (up to two minutes), opaque access tokens (up to thirty minutes) and rotating refresh tokens for offline grants (up to seven days). Membership and the current per-assistant authorization remain authoritative. Logging out ends a browser session. Disconnect the assistant to end an offline authorization immediately.
+The testing handler exposes protected-resource metadata at `/.well-known/oauth-protected-resource/team-tools` and root, issuer metadata at `/.well-known/oauth-authorization-server`, and DCR, consent and exchange under `/oauth`. Only pre-approved redirect forms are registered and the exact URI must match. It uses S256 PKCE, one-use codes (up to two minutes), opaque access tokens (up to thirty minutes) and rotating refresh tokens for offline grants (up to seven days). Membership and the current per-assistant authorization remain authoritative. Logging out ends a browser session. Disconnect the assistant to end an offline authorization immediately.
 
 The existing testing table stores expiring client registration and grant state. Access, code and refresh references use digests. Never enable payload logging. Read markers share the project retention deadline. Every mark checks the project revision, session, registry, membership and connection where applicable. Revoking or replacing the management grant invalidates prior connector access. There is no new IAM permission, external service credential or background job.
 

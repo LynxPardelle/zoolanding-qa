@@ -181,7 +181,7 @@ async function exercise(width) {
     sessionStatus = 200;
     await button('Ya inicié sesión').click();
     await idle();
-    assert.equal(await page.locator('.endpoint code').textContent(), origin + '/mcp');
+    assert.equal(await page.locator('.endpoint code').textContent(), origin + '/team-tools');
     assert.deepEqual(await page.locator('.connect-grid h2').allTextContents(), [
       'Claude',
       'ChatGPT',
@@ -191,7 +191,7 @@ async function exercise(width) {
     await fits();
     await button('Copiar dirección').click();
     await idle();
-    assert.equal(await page.evaluate(() => window.copied), origin + '/mcp');
+    assert.equal(await page.evaluate(() => window.copied), origin + '/team-tools');
     await button('Actualizar autorizaciones').click();
     await idle();
     for (const accept of [false, true]) {

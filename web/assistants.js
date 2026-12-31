@@ -131,7 +131,7 @@ const instructions = [
 function connections() {
   const intro = panel('1. Copia la dirección del servidor MCP');
   intro.className = 'endpoint';
-  const url = location.origin + '/mcp';
+  const url = location.origin + '/team-tools';
   intro.append(
     el(
       'p',

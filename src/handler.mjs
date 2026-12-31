@@ -135,7 +135,8 @@ export async function handler(e, context) {
       headers: e.headers || {},
       source: e.requestContext.http.sourceIp,
       query: e.rawQueryString,
-      raw: e.isBase64Encoded ? '' : e.body,
+      raw: e.body,
+      isBase64Encoded: e.isBase64Encoded,
     });
     return { ...response, headers: { ...headers, ...response.headers } };
   }
