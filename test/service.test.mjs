@@ -2833,3 +2833,200 @@ for (const [provider, uri, mode] of [
       await exchange({ ...renewal, refresh_token: next.refresh_token }, 400);
     },
   );
+
+async function assignmentFixture() {
+  const messages = [];
+  const github = async (url) =>
+    Response.json({
+      url,
+      html_url: workFields.issue,
+      repository_url: 'https://api.github.com/repos/Team/Repo',
+      number: 42,
+      state: 'open',
+    });
+  const f = await administration(undefined, async (m) => messages.push(m), github);
+  await f.store.put({ ...(await f.store.get(REGISTRY)), followup: true, invitations: true });
+  const reader = await f.login('one');
+  const operator = await f.login('ops');
+  f.grant('recipient', 'operator').manageLandings = true;
+  const owner = await f.login('recipient');
+  const mine = () => teamGet(f, 'work', owner);
+  const item = async () => (await mine()).projects[0].tickets[0];
+  const alias = (await mine()).me;
+  const edit = async (values = {}, code = 200) => {
+    const registryVersion = (await f.store.get(REGISTRY)).version;
+    const body = { alias, name: 'Equipo web', active: 'yes', registryVersion, ...values };
+    await f.call('work-collaborator', f.manager, body, { code });
+    return body;
+  };
+  const mail = (action, extra = {}, code = 200) =>
+    f.call('assignment-mail', owner, { action, ...extra }, { code });
+  const subscribe = async () => {
+    await edit();
+    const sent = await mail('request', { email: 'team@example.test' });
+    assert.equal(sent.pending, true);
+    const proof = messages.pop();
+    assert.equal(proof.kind, 'assignment-verify');
+    assert.equal((await mail('confirm', { code: proof.code })).active, true);
+    assert.equal((await mail('status')).active, true);
+  };
+  return { ...f, reader, operator, owner, mine, item, alias, edit, mail, subscribe, messages };
+}
+
+test('directory edits are scoped, versioned and independent of membership or client data', async () => {
+  const f = await assignmentFixture();
+  const draft = { alias: f.alias, name: 'Coordinación', active: 'yes', registryVersion: 1 };
+  const plan = { ...workInput, assignee: f.alias, issue: '', pr: '' };
+  assert.deepEqual((await f.mine()).collaborators, []);
+  const initial = await f.mail('status');
+  assert.equal(initial.registered, false);
+  assert.equal(initial.active, false);
+  await f.mail('request', { email: 'team@example.test' }, 409);
+  for (const user of [f.operator, f.reader]) {
+    await f.call('work-collaborator', user, draft, { code: 403 });
+    await f.call('work-ack', user, workKey, { code: 403 });
+    await f.call('assignment-mail', user, { action: 'status' }, { code: 403 });
+  }
+  await f.call('work-collaborator', f.manager, draft, { headers: { 'x-qa-csrf': 'wrong' }, code: 403 });
+  await f.call(
+    'assignment-mail',
+    f.owner,
+    { action: 'disable' },
+    { headers: { 'x-qa-csrf': 'wrong' }, code: 403 },
+  );
+  for (const patch of [
+    { alias: '' },
+    { name: '' },
+    { active: 'maybe' },
+    { role: 'operator' },
+    { name: 'person@example.test' },
+  ])
+    await f.edit(patch, 400);
+  const first = await f.edit();
+  await f.edit(first, 409);
+  const name = 'Diseño web';
+  await f.edit({ alias: f.alias.toUpperCase(), name });
+  assert.deepEqual((await f.mine()).collaborators, [{ alias: f.alias, name, active: true }]);
+  assert.equal((await f.mail('status')).registered, true);
+  await f.post(f.reader);
+  await f.edit({ name, active: 'no' });
+  assert.equal((await f.mail('status')).registered, false);
+  await f.call('work-save', f.manager, plan, { code: 409 });
+  await f.call(
+    'update',
+    f.manager,
+    { ...internal, id: workKey.id, revision: 1, status: 'doing', assignee: f.alias },
+    { code: 409 },
+  );
+  await f.edit({ name });
+  await f.call('work-save', f.manager, plan);
+  await f.edit({ name, active: 'no' });
+  await f.call('work-save', f.manager, { ...plan, workVersion: 1, priority: 'low' });
+  assert.equal((await f.item()).assignee, f.alias);
+  for (const user of [f.reader, f.operator]) {
+    const response = await f.call('state', user);
+    assert.ok(!JSON.stringify(response).includes(name));
+    assert.ok(!Object.hasOwn(response, 'collaborators'));
+  }
+  assert.ok(!JSON.stringify(await f.list(f.reader)).includes(f.alias));
+  assert.deepEqual(f.messages, []);
+});
+
+test('recipient-only work acknowledgements and mail survive priority changes and GitHub refresh', async () => {
+  const f = await assignmentFixture();
+  await f.subscribe();
+  await f.post(f.reader);
+  await workRepos(f);
+  const plan = { ...workInput, assignee: f.alias.toUpperCase(), pr: '' };
+  await f.call('work-save', f.manager, plan);
+  const assigned = await f.item();
+  assert.equal(assigned.assignee, f.alias);
+  assert.equal(assigned.assignmentUnread, true);
+  assert.ok(Number.isFinite(Date.parse(assigned.assignmentAt)));
+  assert.ok(!Object.hasOwn(assigned, 'assignmentId'));
+  const overview = await teamGet(f, 'work');
+  const [other] = overview.projects[0].tickets;
+  assert.equal(other.assignmentAt, '');
+  assert.equal(other.assignmentUnread, false);
+  assert.ok(!JSON.stringify(overview).includes('team@example.test'));
+  assert.ok(!JSON.stringify(f.events).includes('team@example.test'));
+  assert.equal((await f.call('assignment-mail', f.manager, { action: 'status' })).active, false);
+  assert.deepEqual(
+    f.messages.map((x) => x.kind),
+    ['assignment'],
+  );
+  const first = { ...workKey, workVersion: assigned.workVersion };
+  await f.call('work-ack', f.manager, first, { code: 403 });
+  await f.call('work-save', f.manager, { ...plan, ...first, priority: 'medium' });
+  await f.call('work-ack', f.owner, first, { code: 409 });
+  const pending = await f.item();
+  assert.equal(pending.assignmentUnread, true);
+  assert.equal(pending.assignmentAt, assigned.assignmentAt);
+  await f.call('work-sync', f.manager, { ...first, workVersion: pending.workVersion });
+  const synced = await f.item();
+  assert.equal(synced.issueState, 'open');
+  assert.equal(synced.assignmentAt, assigned.assignmentAt);
+  assert.equal(synced.assignmentUnread, true);
+  const current = { ...first, workVersion: synced.workVersion };
+  await f.call('work-ack', f.owner, current);
+  assert.equal((await f.item()).assignmentUnread, false);
+  await f.call('work-save', f.manager, { ...plan, ...current, priority: 'low' });
+  const latest = await f.item();
+  assert.equal(latest.assignmentUnread, false);
+  assert.equal(latest.assignmentAt, assigned.assignmentAt);
+  assert.deepEqual(
+    f.messages.map((x) => x.kind),
+    ['assignment'],
+  );
+  assert.equal((await teamGet(f, 'team', f.owner)).projects[0].tickets[0].read, false);
+  assert.equal((await f.list(f.reader))[0].revision, 1);
+});
+
+test('board updates create new assignment notices only when the assignee changes', async () => {
+  const f = await assignmentFixture();
+  await f.subscribe();
+  await f.post(f.reader);
+  const change = async (assignee, status) => {
+    const [card] = await f.list(f.manager);
+    await f.call('update', f.manager, {
+      ...internal,
+      id: card.id,
+      revision: card.revision,
+      workVersion: card.workVersion ?? 0,
+      status,
+      assignee,
+    });
+    return f.item();
+  };
+  const assigned = await change(f.alias, 'doing');
+  assert.equal(assigned.assignmentUnread, true);
+  assert.equal(assigned.assignee, f.alias);
+  await f.call('work-ack', f.owner, {
+    id: assigned.id,
+    revision: assigned.revision,
+    workVersion: assigned.workVersion,
+  });
+  assert.equal((await change(f.alias, 'verify')).assignmentUnread, false);
+  assert.deepEqual(
+    f.messages.map((x) => x.kind),
+    ['assignment'],
+  );
+  const reassigned = await change('Otro equipo', 'doing');
+  assert.equal(reassigned.assignmentAt, '');
+  assert.equal(reassigned.assignmentUnread, false);
+  await f.call(
+    'work-ack',
+    f.owner,
+    { id: reassigned.id, revision: reassigned.revision, workVersion: reassigned.workVersion },
+    { code: 403 },
+  );
+  assert.equal((await change(f.alias, 'verify')).assignmentUnread, true);
+  assert.deepEqual(
+    f.messages.map((x) => x.kind),
+    ['assignment', 'assignment'],
+  );
+  await f.mail('disable');
+  await change('Otro equipo', 'doing');
+  assert.equal((await change(f.alias, 'verify')).assignmentUnread, true);
+  assert.equal(f.messages.length, 2);
+});

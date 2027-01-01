@@ -253,7 +253,138 @@ function gitLinks(t, p) {
   return box;
 }
 
-function editTicket(panel, p, t, me, aliases, save, sync) {
+const aliasKey = (value) => value.trim().normalize('NFC').toLowerCase();
+
+function editCollaborator(panel, people, person, proposed, save) {
+  const { form, body, open, run, error } = sheet(
+    panel,
+    person ? 'Editar colaborador' : 'Agregar colaborador',
+    'Directorio del equipo',
+    'Guardar colaborador',
+  );
+  const alias = input('alias', 'text', person?.alias || proposed, 'qa-equipo');
+  alias.readOnly = !!person;
+  alias.autocapitalize = 'none';
+  alias.spellcheck = false;
+  const name = input('name', 'text', person?.name, 'Diseño web');
+  for (const field of [alias, name]) {
+    field.maxLength = 60;
+    field.required = true;
+  }
+  const active = select(
+    'active',
+    [
+      ['yes', 'Activo'],
+      ['no', 'En pausa'],
+    ],
+    person?.active === false ? 'no' : 'yes',
+  );
+  body.append(
+    field('Alias', alias),
+    el(
+      'p',
+      person
+        ? 'El alias identifica las tareas y se conserva al editar el nombre.'
+        : 'Copia el alias que aparece en Mi trabajo de esa persona para que pueda ver sus asignaciones. Registrarlo aquí no crea una cuenta ni concede acceso.',
+      'op-muted',
+    ),
+    field('Nombre visible', name),
+    el('p', 'Usa nombres internos. Evita datos personales, direcciones y enlaces.', 'op-muted'),
+    field('Estado', active),
+    el('p', 'En pausa se conservan las tareas actuales y se bloquean nuevas asignaciones.', 'op-muted'),
+  );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const data = { alias: alias.value.trim(), name: name.value.trim(), active: active.value };
+    if (!data.alias || !data.name) return error('Escribe el alias y el nombre visible.');
+    if (!person && people.has(aliasKey(data.alias)))
+      return error('Ya existe ese alias. Edita su registro en el directorio.');
+    run(() => save(data));
+  };
+  open();
+}
+
+function directory(panel, people, state, rows, save, show) {
+  const roster = el('section', null, 'work-roster');
+  roster.id = 'work-roster';
+  roster.setAttribute('aria-label', 'Directorio y carga de trabajo');
+  const myself = aliasKey(state.me);
+  const actions = group('work-roster-actions');
+  const edit = (person, proposed = '') => editCollaborator(panel, people, person, proposed, save);
+  if (!people.has(myself))
+    actions.append(button('Registrar mi alias', () => edit(null, state.me), 'secondary'));
+  actions.append(button('Agregar colaborador', () => edit(null)));
+  const loads = new Map();
+  for (const { t } of rows) {
+    if (t.status === 'done') continue;
+    const id = aliasKey(t.assignee);
+    const counts = loads.get(id) ?? { pending: 0, late: 0, today: 0 };
+    counts.pending++;
+    if (t.due && t.due < state.today) counts.late++;
+    if (t.due === state.today) counts.today++;
+    loads.set(id, counts);
+  }
+  const intro = group(
+    null,
+    el('h2', 'Directorio del equipo'),
+    el(
+      'p',
+      'Todos los proyectos disponibles · ' + (loads.get('')?.pending || 0) + ' sin asignar',
+      'op-muted',
+    ),
+  );
+  roster.append(group('work-roster-title', intro, actions));
+  if (!people.size) {
+    roster.append(
+      el(
+        'p',
+        'Registra a tu equipo para comparar la carga de trabajo y asignar tareas por nombre.',
+        'op-muted',
+      ),
+    );
+    return roster;
+  }
+  const list = el('ul');
+  const sorted = [...people.values()].sort(
+    (a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'es'),
+  );
+  for (const person of sorted) {
+    const id = aliasKey(person.alias);
+    const load = loads.get(id);
+    const card = el('li');
+    const identity = group(
+      'work-roster-person',
+      el('strong', person.name),
+      el('span', person.alias + (myself === id ? ' · Tú' : ''), 'op-muted'),
+    );
+    const status = el(
+      'span',
+      person.active ? 'Activo' : 'En pausa',
+      'work-state ' + (person.active ? 'done' : 'paused'),
+    );
+    const metrics = group('work-roster-metrics');
+    for (const [key, label] of [
+      ['pending', 'Pendientes'],
+      ['late', 'Vencidas'],
+      ['today', 'Para hoy'],
+    ]) {
+      const total = load?.[key] || 0;
+      metrics.append(
+        group(null, el('span', label, 'work-key'), el('b', String(total), total ? 'work-' + key : '')),
+      );
+    }
+    const tasks = button('Ver tareas', () => show(person.alias), 'secondary');
+    tasks.setAttribute('aria-label', 'Ver tareas de ' + person.alias);
+    const change = button('Editar', () => edit(person), 'op-reset');
+    change.setAttribute('aria-label', 'Editar colaborador ' + person.alias);
+    card.append(identity, status, metrics, group('work-roster-actions', tasks, change));
+    list.append(card);
+  }
+  roster.append(list);
+  return roster;
+}
+
+function editTicket(panel, p, t, me, aliases, save, sync, people, automatic) {
   const { form, body, open, run, error, dirty } = sheet(
     panel,
     'Editar tarea',
@@ -271,7 +402,10 @@ function editTicket(panel, p, t, me, aliases, save, sync) {
   if (t.context) body.append(el('p', t.context, 'work-context'));
   const options = el('datalist');
   options.id = 'work-aliases';
-  for (const alias of new Set([me, ...aliases])) options.append(new Option(alias, alias));
+  for (const alias of new Set([me, ...aliases])) {
+    const person = people.get(aliasKey(alias));
+    if (person?.active !== false) options.append(new Option(person?.name || alias, alias));
+  }
   assignee.setAttribute('list', options.id);
   body.append(options);
   assignee.maxLength = 60;
@@ -280,10 +414,34 @@ function editTicket(panel, p, t, me, aliases, save, sync) {
     'Asignarme',
     () => {
       assignee.value = me;
+      assignee.dispatchEvent(new Event('input'));
       assignee.focus();
     },
     'secondary',
   );
+  self.disabled = people.get(aliasKey(me))?.active === false;
+  if (people.size) {
+    const choices = [...people.values()]
+      .filter((person) => person.active)
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    const pick = select('collaborator', [
+      ['', 'Elegir del directorio'],
+      ...choices.map(({ alias, name }) => [alias, name + ' · ' + alias]),
+    ]);
+    const display = () => {
+      const person = people.get(aliasKey(assignee.value));
+      pick.value = person?.active ? person.alias : '';
+    };
+    pick.onchange = () => {
+      assignee.value = pick.value;
+      assignee.focus();
+    };
+    assignee.oninput = display;
+    display();
+    body.append(field('Equipo activo', pick));
+    if (people.get(aliasKey(t.assignee))?.active === false)
+      body.append(el('p', 'Responsable en pausa. Puedes conservarlo o elegir a otra persona.', 'work-today'));
+  }
   const due = input('due', 'date', t.due);
   due.min = '1000-01-01';
   due.max = '9999-12-31';
@@ -379,7 +537,8 @@ function editTicket(panel, p, t, me, aliases, save, sync) {
         ),
         el(
           'p',
-          'Solo para repositorios públicos. La consulta envía a GitHub el repositorio y el número de cada enlace guardado.',
+          (automatic ? 'Sincronización automática activa. ' : '') +
+            'La consulta envía a GitHub el repositorio y el número de cada enlace guardado.',
           'op-muted',
         ),
         check,
@@ -395,6 +554,10 @@ function editTicket(panel, p, t, me, aliases, save, sync) {
       issue: issue.value.trim(),
       pr: pr.value.trim(),
     };
+    const person = people.get(aliasKey(fields.assignee));
+    if (person?.active === false && aliasKey(fields.assignee) !== aliasKey(t.assignee))
+      return error('Ese colaborador está en pausa. Elige una persona activa.');
+    if (person) fields.assignee = person.active ? person.alias : t.assignee;
     if (
       (fields.issue && !address(fields.issue, 'issues', p.repos)) ||
       (fields.pr && !address(fields.pr, 'pull', p.repos))
@@ -407,7 +570,7 @@ function editTicket(panel, p, t, me, aliases, save, sync) {
   open();
 }
 
-function workRow({ p, t }, edit, state) {
+function workRow({ p, t }, edit, state, person, mark) {
   const row = el('li');
   row.dataset.project = p.id;
   row.dataset.id = t.id;
@@ -421,8 +584,13 @@ function workRow({ p, t }, edit, state) {
   if (!p.enabled) header.append(el('span', 'En pausa', 'op-badge'));
   if (t.waiting || t.adjustments)
     identity.append(el('span', t.waiting ? 'Pregunta pendiente' : 'El cliente pidió ajustes', 'op-high'));
-  const owner = el('span', t.assignee || 'Sin asignar', t.assignee ? 'work-assigned' : 'op-muted');
+  const owner = el(
+    'span',
+    person?.name || t.assignee || 'Sin asignar',
+    t.assignee ? 'work-assigned' : 'op-muted',
+  );
   const assigned = group('work-cell', el('span', 'Responsable', 'work-key'), owner);
+  if (person) assigned.append(el('span', person.alias + (person.active ? '' : ' · En pausa'), 'op-muted'));
   const priority = el(
     'span',
     priorities[t.priority] || 'Sin priorizar',
@@ -448,21 +616,69 @@ function workRow({ p, t }, edit, state) {
   const open = button('Editar', edit, 'secondary work-edit');
   open.setAttribute('aria-label', 'Editar ' + scope);
   row.append(identity, assigned, due, urgency, git, open);
+  if (mark) {
+    const info = group(null, el('strong', 'Nueva asignación'));
+    if (t.assignmentAt) info.append(el('span', clock.format(new Date(t.assignmentAt)) + ' CT'));
+    const read = button(
+      'Marcar como vista',
+      async () => {
+        read.disabled = true;
+        message.textContent = '';
+        try {
+          await mark({ project: p.id, id: t.id, revision: t.revision, workVersion: t.workVersion });
+        } catch (err) {
+          message.textContent = err.message || 'Vuelve a intentar marcar el aviso.';
+        } finally {
+          read.disabled = false;
+        }
+      },
+      'secondary',
+    );
+    read.setAttribute('aria-label', 'Marcar como vista la asignación ' + scope);
+    const message = el('span', null, 'work-late');
+    message.setAttribute('role', 'alert');
+    info.append(message);
+    row.append(group('work-new-assignment', info, read));
+    row.classList.add('work-notified');
+  }
   return row;
 }
 
-export function mountWork({ root, state, filters, save, configure, sync }) {
+export function mountWork({
+  root,
+  state,
+  filters,
+  save,
+  configure,
+  sync,
+  collaborator,
+  acknowledge,
+  assignmentMail,
+  githubSettings,
+}) {
   const panel = el('section', null, 'work');
   panel.setAttribute('aria-labelledby', 'work-title');
   const projects = state.projects.filter(
     (p) => !p.unreadable && !p.deferred && (p.endsAt === null || p.endsAt > state.now),
   );
   const missing = state.projects.filter((p) => p.unreadable || p.deferred).length;
+  const people = new Map((state.collaborators || []).map((person) => [aliasKey(person.alias), person]));
   const rows = projects.flatMap((p) =>
     p.tickets.map((t) => ({
       p,
       t,
-      search: normalize([p.title, p.domain, t.id, t.context, t.assignee, t.issue, t.pr].join(' ')),
+      search: normalize(
+        [
+          p.title,
+          p.domain,
+          t.id,
+          t.context,
+          t.assignee,
+          people.get(aliasKey(t.assignee))?.name,
+          t.issue,
+          t.pr,
+        ].join(' '),
+      ),
     })),
   );
   const defaults = {
@@ -479,9 +695,12 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
   for (const [key, value] of Object.entries(defaults)) f[key] ??= value;
   if (!projects.some((p) => p.id === f.project)) f.project = '';
   const pending = (t) => t.status !== 'done';
+  const unread = (t) =>
+    pending(t) && t.assignmentUnread === true && aliasKey(t.assignee) === aliasKey(state.me);
+  const notices = rows.filter(({ t }) => unread(t)).length;
   const views = {
     pending: ['Pendientes', pending],
-    mine: ['Míos', (t) => pending(t) && !!t.assignee && t.assignee.toLowerCase() === state.me.toLowerCase()],
+    mine: ['Míos', (t) => pending(t) && !!t.assignee && aliasKey(t.assignee) === aliasKey(state.me)],
     unassigned: ['Sin asignar', (t) => pending(t) && !t.assignee],
     late: ['Vencidos', (t) => pending(t) && t.due && t.due < state.today],
     today: ['Para hoy', (t) => pending(t) && t.due === state.today],
@@ -527,12 +746,56 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
     'op-board work-repos',
   );
   manage.disabled = !projects.length;
+  const tools = group('work-tools');
+  let roster, directoryButton;
+  function toggleRoster(open) {
+    f.roster = open;
+    roster.hidden = !open;
+    directoryButton.setAttribute('aria-expanded', String(open));
+  }
+  if (collaborator) {
+    directoryButton = button('Directorio', () => {
+      toggleRoster(!f.roster);
+      if (f.roster && roster.getBoundingClientRect().top > window.innerHeight * 0.5)
+        roster.scrollIntoView({ block: 'start' });
+    });
+    directoryButton.setAttribute('aria-controls', 'work-roster');
+    tools.append(directoryButton);
+    roster = directory(
+      panel,
+      people,
+      state,
+      rows,
+      commit(collaborator, 'Directorio actualizado'),
+      (alias) => {
+        toggleRoster(false);
+        setView('pending', alias);
+        if (expand.getClientRects().length && !f.expanded) expand.click();
+        summary.focus();
+        summary.scrollIntoView({ block: 'center' });
+      },
+    );
+    toggleRoster(!!f.roster);
+  }
+  if (assignmentMail)
+    tools.append(button('Avisos por correo', () => assignmentMail(), 'op-board work-repos'));
+  tools.append(manage);
+  if (githubSettings) tools.append(button('GitHub App', () => githubSettings(), 'op-board work-repos'));
   const headline = group(
     'work-head',
     group(null, title, el('p', 'Tu alias · ' + state.me + '   /   ' + date(state.today) + ' CT', 'op-muted')),
-    manage,
+    tools,
   );
   panel.append(nav, headline);
+  if (state.github?.automatic || state.github?.connected)
+    panel.append(
+      el(
+        'p',
+        state.github.automatic ? 'GitHub · Sincronización automática activa' : 'GitHub App registrada',
+        'work-connection',
+      ),
+    );
+  if (roster) panel.append(roster);
   if (f.feedback) {
     const hint = el('p', f.feedback, 'work-saved');
     hint.setAttribute('role', 'status');
@@ -558,6 +821,22 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
     }
     panel.append(alert);
   }
+  const noticeTitle = el('strong');
+  noticeTitle.setAttribute('role', 'status');
+  const noticeButton = button(
+    '',
+    () => {
+      if (roster) toggleRoster(false);
+      const show = f.view !== 'unread';
+      if (show && f.expanded && expand.getClientRects().length) expand.click();
+      setView(show ? 'unread' : 'pending');
+      if (show && list.getBoundingClientRect().top > window.innerHeight * 0.5)
+        noticeBar.scrollIntoView({ block: 'start' });
+    },
+    'secondary',
+  );
+  const noticeBar = group('work-notices', noticeTitle, noticeButton);
+  panel.append(noticeBar);
   const tabs = group('work-tabs');
   tabs.setAttribute('role', 'group');
   tabs.setAttribute('aria-label', 'Vista de tareas');
@@ -574,6 +853,7 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
     tab.append(el('span', label), el('b'));
     tabs.append(tab);
   }
+  views.unread = ['Nuevas asignaciones', unread];
   const toolbar = group('work-filters');
   toolbar.id = 'work-filters';
   const expand = button(
@@ -597,9 +877,10 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
     toolbar.append(field(label, node));
     controls.push(node);
   }
-  const aliases = [...new Set(rows.map(({ t }) => t.assignee).filter(Boolean))].sort((a, b) =>
-    a.localeCompare(b, 'es'),
-  );
+  const byAlias = new Map();
+  for (const { t } of rows) if (t.assignee) byAlias.set(aliasKey(t.assignee), t.assignee);
+  for (const { alias } of people.values()) byAlias.set(aliasKey(alias), alias);
+  const aliases = [...byAlias.values()].sort((a, b) => a.localeCompare(b, 'es'));
   if (!aliases.includes(f.assignee)) f.assignee = '';
   filter('Buscar', input('query', 'search', '', 'Folio, página, alias o enlace'));
   filter(
@@ -609,7 +890,16 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
       ...projects.map((p) => [p.id, p.title + ' · ' + p.domain]),
     ]),
   );
-  filter('Responsable', select('assignee', [['', 'Todos'], ...aliases.map((a) => [a, a])]));
+  filter(
+    'Responsable',
+    select('assignee', [
+      ['', 'Todos'],
+      ...aliases.map((a) => {
+        const person = people.get(aliasKey(a));
+        return [a, person ? person.name + ' · ' + a + (person.active ? '' : ' · En pausa') : a];
+      }),
+    ]),
+  );
   filter(
     'Prioridad',
     select('priority', [['', 'Todas'], ...Object.entries(priorities), ['none', 'Sin priorizar']]),
@@ -634,12 +924,15 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
       ['recent', 'Última actividad'],
     ]),
   );
+  function setView(view, assignee = '') {
+    Object.assign(f, defaults, { view, assignee });
+    for (const control of controls) control.value = f[control.name];
+    refresh();
+  }
   const reset = button(
     'Limpiar filtros',
     () => {
-      Object.assign(f, defaults);
-      for (const control of controls) control.value = f[control.name];
-      refresh();
+      setView('pending');
       (controls[0].getClientRects().length ? controls[0] : expand).focus();
     },
     'op-reset',
@@ -673,9 +966,19 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
       aliases,
       commit(save, t.id + ' · Cambios guardados'),
       commit(sync, t.id + ' · Estado de GitHub actualizado'),
+      people,
+      state.github?.automatic,
     );
   }
   function paint() {
+    noticeBar.hidden = !notices && f.view !== 'unread';
+    noticeTitle.textContent = notices
+      ? notices === 1
+        ? 'Tienes 1 asignación nueva'
+        : 'Tienes ' + notices + ' asignaciones nuevas'
+      : 'Estás al día con tus asignaciones';
+    noticeButton.textContent = f.view === 'unread' ? 'Volver a pendientes' : 'Ver avisos';
+    noticeButton.setAttribute('aria-pressed', String(f.view === 'unread'));
     const term = normalize(f.query);
     const count = [term, f.project, f.priority, f.github, f.assignee, f.order !== defaults.order].filter(
       Boolean,
@@ -684,7 +987,7 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
     const matches = rows.filter(
       ({ p, t, search }) =>
         (!f.project || p.id === f.project) &&
-        (!f.assignee || t.assignee === f.assignee) &&
+        (!f.assignee || aliasKey(t.assignee) === aliasKey(f.assignee)) &&
         (!f.priority || (t.priority || 'none') === f.priority) &&
         (!f.github || git[f.github](t)) &&
         (!term || search.includes(term)),
@@ -700,7 +1003,17 @@ export function mountWork({ root, state, filters, save, configure, sync }) {
     const visible = items.slice(f.offset, f.offset + size);
     const range = n > size ? f.offset + 1 + '–' + (f.offset + visible.length) + ' de ' : '';
     summary.textContent = range + n + (n === 1 ? ' tarea' : ' tareas') + ' · ' + views[f.view][0];
-    list.replaceChildren(...visible.map((item) => workRow(item, () => edit(item), state)));
+    list.replaceChildren(
+      ...visible.map((item) =>
+        workRow(
+          item,
+          () => edit(item),
+          state,
+          people.get(aliasKey(item.t.assignee)),
+          acknowledge && unread(item.t) ? commit(acknowledge, item.t.id + ' · Asignación vista') : null,
+        ),
+      ),
+    );
     list.hidden = !n;
     pager.hidden = n <= size;
     prev.disabled = !f.offset;

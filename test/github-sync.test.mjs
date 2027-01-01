@@ -1,0 +1,436 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { REGISTRY, compiled } from '../src/landings.mjs';
+import { githubTransaction, runGithub, scheduledGithub } from '../src/github-sync.mjs';
+
+const exposed = 'Example/Public';
+const selected = 'Team/Private';
+const url = (repo, number, kind = 'issue') =>
+  'https://github.com/' + repo + (kind === 'issue' ? '/issues/' : '/pull/') + number;
+const plan = (repo, number, extra = {}) => ({
+  issue: url(repo, number),
+  pr: '',
+  issueState: '',
+  prState: '',
+  checkedAt: '',
+  priority: 'high',
+  workVersion: 5,
+  ...extra,
+});
+const config = {
+  appId: '17',
+  privateKey: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+    format: 'pem',
+    type: 'pkcs1',
+  }),
+};
+const blank = { checked: 0, updated: 0, failed: 0, skipped: 0 };
+
+function fixture() {
+  const registry = {
+    ...REGISTRY,
+    version: 7,
+    github: { automatic: true, installed: [] },
+    projects: [],
+    workRepos: {},
+  };
+  const calls = [],
+    reads = [],
+    writes = [],
+    slots = [];
+  const windows = new Map(),
+    boards = new Map();
+  const app = { keys: 0 };
+  const install = randomBytes(24).toString('base64url');
+  function add(id, works, repos = [exposed]) {
+    const site = {
+      id,
+      title: 'Sample',
+      enabled: true,
+      pages: [{ id: 'home', title: 'Home', path: '/', controls: [] }],
+    };
+    registry.projects.push(site);
+    registry.workRepos[id] = repos;
+    const { pk } = compiled(site);
+    const ttl = Math.floor(Date.now() / 1000) + 86400;
+    const window = { pk, sk: 'PILOT_WINDOW', endsAt: ttl };
+    const tickets = works.map((_, i) => ({
+      id: 'QA-' + String(i + 1).padStart(3, '0'),
+      revision: 6,
+      assignee: 'qa-user',
+      status: 'doing',
+      expected: 'Private request',
+    }));
+    const board = {
+      pk,
+      sk: 'BOARD',
+      ttl,
+      version: 9,
+      tickets,
+      work: Object.fromEntries(tickets.map(({ id }, i) => [id, structuredClone(works[i])])),
+    };
+    windows.set(pk, window);
+    boards.set(pk, board);
+    return { site, window, board };
+  }
+  const store = {
+    async get({ pk, sk }) {
+      reads.push({ pk, sk });
+      if (pk === REGISTRY.pk && sk === REGISTRY.sk) return registry;
+      if (sk === 'PILOT_WINDOW') return windows.get(pk);
+      if (sk === 'BOARD') return boards.get(pk);
+      throw Error();
+    },
+    async limit(...args) {
+      slots.push(args);
+    },
+    async syncGithub(options) {
+      const txn = githubTransaction('table', options);
+      writes.push(txn);
+      const { board, registryVersion } = options;
+      const current = boards.get(board.pk);
+      if (
+        current.version !== board.version ||
+        registryVersion !== registry.version ||
+        windows.get(board.pk).endsAt !== board.ttl
+      )
+        throw Object.assign(Error('Private conflict'), { name: 'TransactionCanceledException' });
+      current.work = board.work;
+      current.version++;
+    },
+  };
+  async function githubFetch(endpoint, options) {
+    const path = new URL(endpoint).pathname;
+    const credentials = options.headers.authorization;
+    calls.push({ path, authenticated: !!credentials, installation: credentials === 'Bearer ' + install });
+    const permissions = { issues: 'read', pull_requests: 'read', metadata: 'read' };
+    if (path === '/repos/' + selected + '/installation')
+      return Response.json({
+        id: 23,
+        app_id: 17,
+        account: { login: 'team' },
+        permissions,
+        suspended_at: null,
+      });
+    if (path === '/app/installations/23/access_tokens')
+      return Response.json(
+        {
+          token: install,
+          repositories: [{ full_name: selected }],
+          permissions,
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+        },
+        { status: 201 },
+      );
+    const [, , owner, name, type, n] = path.split('/');
+    const repo = owner + '/' + name;
+    const number = Number(n),
+      isPr = type === 'pulls';
+    return Response.json({
+      url: endpoint,
+      number,
+      html_url: url(repo, number, isPr ? 'pr' : 'issue'),
+      state: 'closed',
+      body: 'Ignored',
+      ...(isPr
+        ? { base: { repo: { full_name: repo, private: repo === selected } }, draft: false, merged: true }
+        : { repository_url: 'https://api.github.com/repos/' + repo }),
+    });
+  }
+  const deps = {
+    stage: 'testing',
+    store,
+    githubFetch,
+    async getGitHub() {
+      app.keys++;
+      return config;
+    },
+  };
+  return { add, registry, reads, writes, slots, calls, deps, app };
+}
+
+test('only exact TEST EventBridge deliveries in the permitted time window are recognized', () => {
+  const account = '0'.repeat(12);
+  const event = {
+    'detail-type': 'Scheduled Event',
+    account,
+    source: 'aws.events',
+    version: '0',
+    region: 'us-east-1',
+    resources: ['arn:aws:events:us-east-1:' + account + ':rule/zoolanding-qa-testing-github'],
+    time: '2026-08-03T17:23:15Z',
+  };
+  const context = {
+    invokedFunctionArn: 'arn:aws:lambda:us-east-1:' + account + ':function:zoolanding-qa-testing',
+  };
+  const t = Date.parse(event.time) / 1000;
+  for (const n of [-300, 0, 300]) assert.equal(scheduledGithub(event, context, 'testing', t + n), true);
+  for (const n of [-301, 301]) assert.equal(scheduledGithub(event, context, 'testing', t + n), undefined);
+  for (const patch of [
+    { account: '1'.repeat(12) },
+    { region: 'us-west-2' },
+    { version: '1' },
+    { resources: [] },
+    { source: 'other' },
+    { requestContext: {} },
+    { time: 'bad' },
+    { 'detail-type': 'Something else' },
+    { resources: [event.resources[0] + '-other'] },
+  ])
+    assert.equal(scheduledGithub({ ...event, ...patch }, context, 'testing', t), undefined);
+  assert.equal(scheduledGithub(event, {}, 'testing', t), undefined);
+  assert.equal(scheduledGithub(event, context, 'production', t), undefined);
+});
+
+test('disabled automation, timeouts, missed grants and expired or paused sites cannot contact GitHub', async () => {
+  const f = fixture(),
+    w = plan(exposed, 1);
+  f.add('paused', [w]).site.enabled = false;
+  f.add('expired', [w]).window.endsAt = 1;
+  f.add('mismatch', [w]).board.ttl++;
+  f.add('unlinked', [w], []);
+  for (const stage of ['development', 'production'])
+    assert.deepEqual(await runGithub({ ...f.deps, stage }), blank);
+  assert.deepEqual(await runGithub(f.deps, () => 3000), blank);
+  assert.equal(f.reads.length, 0);
+  f.registry.github.automatic = false;
+  assert.deepEqual(await runGithub(f.deps), blank);
+  f.registry.github.automatic = true;
+  assert.deepEqual(await runGithub(f.deps), blank);
+  assert.equal(f.reads.filter((k) => k.sk === 'BOARD').length, 1);
+  assert.equal(f.slots.length, 1);
+  f.deps.store.limit = async () => {
+    throw { status: 429 };
+  };
+  assert.equal((await runGithub(f.deps)).skipped, 1);
+  assert.equal(f.app.keys + f.calls.length + f.writes.length, 0);
+});
+
+test('public polls deduplicate references across projects and preserve all private workflow fields', async () => {
+  const f = fixture();
+  const w = plan(exposed, 2, {
+    pr: url(exposed, 7, 'pr'),
+    assignmentAt: new Date().toISOString(),
+    custom: 'Internal',
+  });
+  const { board } = f.add('sample', [w]);
+  const other = f.add('different', [w]);
+  const unchanged = f.add('unrelated', [plan(selected, 2)], [exposed]);
+  const original = structuredClone(board);
+  const result = await runGithub(f.deps);
+  assert.deepEqual(result, { checked: 2, updated: 2, failed: 1, skipped: 0 });
+  assert.deepEqual(f.slots, [['GITHUB-SCHEDULE', 1, 300]]);
+  assert.equal(f.app.keys, 0);
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls.every((c) => !c.authenticated));
+  assert.equal(board.version, 10);
+  assert.deepEqual(board.tickets, original.tickets);
+  assert.deepEqual(other.board.work, board.work);
+  assert.equal(unchanged.board.version, 9);
+  const latest = board.work['QA-001'];
+  assert.equal(latest.issueState, 'closed');
+  assert.equal(latest.prState, 'merged');
+  assert.ok(Date.parse(latest.checkedAt));
+  for (const key of ['custom', 'assignmentAt', 'workVersion', 'priority']) assert.equal(latest[key], w[key]);
+  assert.ok(!JSON.stringify(f.writes).includes('Private request'));
+  assert.equal(f.writes.length, 2);
+  assert.ok(f.reads.every((k) => [REGISTRY.sk, 'PILOT_WINDOW', 'BOARD'].includes(k.sk)));
+  await runGithub(f.deps);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.writes.length, 2);
+});
+
+test('failed references retain the last known status, cool down and leave room for older work', async () => {
+  const f = fixture();
+  const ago = (n) => new Date(Date.now() - n * 60000).toISOString();
+  const work = [1, 2, 3, 4, 5, 6].map((i) =>
+    plan(exposed, i, { issueState: 'open', checkedAt: ago(i === 6 ? 5 : i * 20) }),
+  );
+  const { board } = f.add('queue', work);
+  const fetcher = f.deps.githubFetch;
+  f.deps.githubFetch = async (endpoint, opts) => {
+    const res = await fetcher(endpoint, opts);
+    return endpoint.endsWith('/5') ? new Response('Private upstream error', { status: 404 }) : res;
+  };
+  const first = await runGithub(f.deps);
+  assert.equal(first.checked, 2);
+  assert.equal(first.failed, 1);
+  assert.deepEqual(
+    f.calls.map((c) => c.path.split('/').at(-1)),
+    ['5', '4', '3'],
+  );
+  const failed = board.work['QA-005'];
+  assert.equal(failed.issueState, 'open');
+  assert.equal(failed.checkedAt, work[4].checkedAt);
+  assert.ok(failed.githubPoll.issue.attempted);
+  assert.equal((await runGithub(f.deps)).checked, 2);
+  assert.deepEqual(
+    f.calls.slice(-2).map((c) => c.path.split('/').at(-1)),
+    ['2', '1'],
+  );
+  assert.equal(board.work['QA-006'].issueState, 'open');
+  assert.ok(!JSON.stringify(board).includes('Private upstream error'));
+});
+
+test('only explicitly installed repositories receive credentials, including on signed trigger rechecks', async () => {
+  const f = fixture();
+  f.registry.github.installed = [selected.toUpperCase()];
+  const work = plan(exposed, 2, { pr: url(selected, 2, 'pr') });
+  const { board } = f.add('one', [work], [exposed, selected]);
+  f.add('two', [plan(exposed, 2)]);
+  const first = await runGithub(f.deps);
+  assert.equal(first.checked, 2);
+  assert.equal(f.calls.filter((c) => c.authenticated).length, 3);
+  assert.equal(f.calls.filter((c) => c.installation).length, 1);
+  assert.ok(!f.calls.find((c) => c.path.includes(exposed)).authenticated);
+  assert.equal(f.app.keys, 1);
+  assert.equal(board.work['QA-001'].prState, 'merged');
+  const trigger = { repo: selected, kind: 'pr', number: 2 };
+  for (const bad of [
+    { repo: exposed },
+    { kind: 'issue' },
+    { number: 3 },
+    { number: '2' },
+    { repo: 'Other/Repo' },
+  ])
+    assert.deepEqual(await runGithub(f.deps, undefined, { ...trigger, ...bad }), blank);
+  const after = await runGithub(f.deps, undefined, trigger);
+  assert.equal(after.checked, 1);
+  assert.equal(f.app.keys, 2);
+  assert.equal(f.calls.length, 7);
+  assert.equal(f.slots.length, 1);
+  assert.equal(f.calls.at(-1).path, '/repos/' + selected + '/pulls/2');
+  assert.ok(f.calls.at(-1).installation);
+});
+
+test('App quotas and a missing App secret never downgrade authenticated reads to anonymous calls', async () => {
+  const f = fixture();
+  f.registry.github.installed = [selected];
+  const { board } = f.add(
+    'apps',
+    [1, 2, 3, 4, 5].map((i) => plan(selected, i)),
+    [selected],
+  );
+  const first = await runGithub(f.deps);
+  assert.equal(first.checked, 4);
+  assert.equal(f.app.keys, 1);
+  assert.equal(f.calls.length, 12);
+  assert.ok(f.calls.every((c) => c.authenticated));
+  f.deps.getGitHub = async () => {
+    throw Error('Private');
+  };
+  const rest = await runGithub(f.deps);
+  assert.equal(rest.failed, 1);
+  assert.equal(f.calls.length, 12);
+  assert.equal(board.work['QA-005'].checkedAt, '');
+  assert.ok(!JSON.stringify(rest).includes('Private'));
+});
+
+test('a concurrent edit or a removed repository prevents stale cache writes, including in another project', async () => {
+  for (const key of ['board', 'window', 'registry']) {
+    const f = fixture();
+    const { board, window } = f.add('conflict', [plan(exposed, 1)]);
+    const fetcher = f.deps.githubFetch;
+    f.deps.githubFetch = async (...args) => {
+      if (key === 'board') board.version++;
+      if (key === 'window') window.endsAt--;
+      if (key === 'registry') {
+        f.registry.version++;
+        f.registry.workRepos.conflict = [];
+      }
+      return fetcher(...args);
+    };
+    const result = await runGithub(f.deps);
+    assert.equal(result.skipped, 1);
+    assert.deepEqual(board.work['QA-001'], plan(exposed, 1));
+  }
+});
+
+test('a promotion, removed permission or changed catalog during collection prevents upstream calls', async () => {
+  for (const action of ['remove', 'disable', 'malformed', 'failure']) {
+    const f = fixture();
+    f.registry.github.installed = [selected];
+    f.add('changed', [plan(selected, 1)], [selected]);
+    const get = f.deps.store.get;
+    f.deps.store.get = async (key) => {
+      const item = await get(key);
+      if (action === 'failure') throw Error('Sensitive');
+      if (action === 'malformed') f.registry.github.installed = [null];
+      if (key.sk === 'BOARD') {
+        if (action === 'remove') {
+          f.registry.version++;
+          f.registry.github.installed = [];
+        }
+        if (action === 'disable') f.registry.github.automatic = false;
+      }
+      return item;
+    };
+    const result = await runGithub(f.deps);
+    assert.equal(result.skipped + result.failed, 1);
+    assert.equal(f.app.keys + f.writes.length + f.calls.length, 0);
+    assert.ok(!JSON.stringify(result).includes('Sensitive'));
+  }
+});
+
+test('one failing link cannot hide the other change or advance the last joint check', async () => {
+  const f = fixture();
+  const before = new Date(Date.now() - 3600000).toISOString();
+  const { board } = f.add('both', [
+    plan(exposed, 2, {
+      issueState: 'open',
+      prState: 'open',
+      checkedAt: before,
+      pr: url(exposed, 3, 'pr'),
+    }),
+  ]);
+  const fetcher = f.deps.githubFetch;
+  f.deps.githubFetch = (endpoint, opts) =>
+    endpoint.endsWith('/issues/2') ? Promise.reject(Error('Sensitive')) : fetcher(endpoint, opts);
+  const result = await runGithub(f.deps);
+  const work = board.work['QA-001'];
+  assert.equal(result.checked, 1);
+  assert.equal(result.failed, 1);
+  assert.equal(work.issueState, 'open');
+  assert.equal(work.prState, 'merged');
+  assert.equal(work.checkedAt, before);
+  assert.equal(work.workVersion, 5);
+  assert.equal((await runGithub(f.deps)).checked, 0);
+});
+
+test('reserve webhook response time and reject unsafe growth or replacement of the board', async () => {
+  const f = fixture();
+  f.registry.github.installed = [selected];
+  const { board } = f.add('slow', [plan(selected, 4)], [selected]);
+  const trigger = { kind: 'issue', number: 4, repo: selected };
+  const busy = await runGithub(f.deps, () => 9700, trigger);
+  assert.equal(busy.skipped, 1);
+  assert.equal(f.app.keys + f.calls.length + f.writes.length, 0);
+  board.padding = 'x'.repeat(330000);
+  assert.equal((await runGithub(f.deps)).failed, 1);
+  assert.equal(f.app.keys + f.calls.length + f.writes.length, 0);
+});
+
+test('atomic writes guard activation, registry, board and window and update only planning metadata', () => {
+  const f = fixture(),
+    { board } = f.add('site', [plan(exposed, 2)]);
+  const params = { board, registryVersion: f.registry.version };
+  const [registry, window, update] = githubTransaction('table', params).TransactItems;
+  assert.deepEqual(registry.ConditionCheck.Key, REGISTRY);
+  assert.equal(registry.ConditionCheck.ExpressionAttributeValues[':v'], params.registryVersion);
+  assert.equal(registry.ConditionCheck.ExpressionAttributeValues[':on'], true);
+  assert.deepEqual(window.ConditionCheck.Key, { pk: board.pk, sk: 'PILOT_WINDOW' });
+  assert.equal(window.ConditionCheck.ExpressionAttributeValues[':end'], board.ttl);
+  assert.equal(update.Update.ExpressionAttributeValues[':old'], board.version);
+  assert.equal(update.Update.ExpressionAttributeValues[':end'], board.ttl);
+  assert.equal(update.Update.ExpressionAttributeValues[':inc'], 1);
+  assert.deepEqual(update.Update.ExpressionAttributeValues[':work'], board.work);
+  for (const change of [
+    { ttl: 1 },
+    { pk: 'OTHER#site' },
+    { sk: 'OTHER' },
+    { version: 0 },
+    { tooLarge: 'x'.repeat(330000) },
+  ])
+    assert.throws(() => githubTransaction('table', { ...params, board: { ...board, ...change } }));
+});

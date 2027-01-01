@@ -3,6 +3,8 @@ import { createService } from './service.mjs';
 import { externalPaths, assistantHttp } from './assistants.mjs';
 import { aws } from './aws.mjs';
 import { REGISTRY, domainName } from './landings.mjs';
+import { githubWebhook } from './github-settings.mjs';
+import { scheduledGithub, runGithub } from './github-sync.mjs';
 import { scheduledSlot, runReminders } from './reminders.mjs';
 const deps = aws(process.env);
 const service = createService(deps);
@@ -29,6 +31,10 @@ const files = new Map([
   ['/team.js', 'team.js'],
   ['/team.css', 'team.css'],
   ['/work.js', 'work.js'],
+  ['/assignment-mail.js', 'assignment-mail.js'],
+  ['/github-settings.js', 'github-settings.js'],
+  ['/github-return', 'github-return.html'],
+  ['/github-return.js', 'github-return.js'],
   ['/work.css', 'work.css'],
   ['/portal', 'portal.html'],
   ['/portal.js', 'portal.js'],
@@ -59,6 +65,8 @@ const files = new Map([
 const types = { html: 'text/html', css: 'text/css', js: 'text/javascript' };
 export async function handler(e, context) {
   if (!e.requestContext?.http) {
+    if (scheduledGithub(e, context, process.env.QA_STAGE))
+      return runGithub(deps, () => context.getRemainingTimeInMillis());
     const slot = scheduledSlot(e, context, process.env.QA_STAGE);
     if (!slot) return { statusCode: 403, headers, body: '' };
     return runReminders(deps, slot, () => context.getRemainingTimeInMillis());
@@ -79,6 +87,10 @@ export async function handler(e, context) {
       '/team.js',
       '/team.css',
       '/work.js',
+      '/assignment-mail.js',
+      '/github-settings.js',
+      '/github-return',
+      '/github-return.js',
       '/work.css',
       '/portal',
       '/portal.js',
@@ -98,6 +110,12 @@ export async function handler(e, context) {
     process.env.QA_STAGE !== 'testing'
   )
     return { statusCode: 404, headers, body: '' };
+  if (path === '/api/github-hook') {
+    const statusCode = await githubWebhook(deps, e, (trigger) =>
+      runGithub(deps, () => context.getRemainingTimeInMillis(), trigger),
+    );
+    return { statusCode, headers, body: '' };
+  }
   if (method === 'GET' && files.has(path)) {
     const file = files.get(path);
     let mapOrigin = '';
@@ -116,7 +134,15 @@ export async function handler(e, context) {
           ...headers,
           'content-security-policy': headers['content-security-policy'] + '; frame-src ' + mapOrigin,
         }
-      : headers;
+      : path === '/projects' && process.env.QA_STAGE === 'testing'
+        ? {
+            ...headers,
+            'content-security-policy': headers['content-security-policy'].replace(
+              "form-action 'none'",
+              'form-action https://github.com/settings/apps/new',
+            ),
+          }
+        : headers;
     return {
       statusCode: 200,
       headers: { ...pageHeaders, 'content-type': types[file.split('.')[1]] + '; charset=utf-8' },

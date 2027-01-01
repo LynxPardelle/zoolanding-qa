@@ -89,22 +89,44 @@ export function noticeMessage(
 ) {
   const portal = new URL(origin);
   const signIn = kind === 'portal';
+  const assignment = kind === 'assignment';
+  const assignmentProof = kind === 'assignment-verify';
   ensure(
     origin === portal.origin &&
       portal.protocol === 'https:' &&
       portal.hostname.startsWith('qa-test.') &&
       domainName(portal.hostname) &&
       !portal.port &&
-      (signIn ? scope === 'client' : domainName(domain)) &&
+      (signIn ? scope === 'client' : assignment || assignmentProof ? scope === 'team' : domainName(domain)) &&
       usableAddress(email),
   );
   ensure(['team', 'client'].includes(scope));
   const team = scope === 'team',
-    verification = kind === 'verify';
+    verification = kind === 'verify' || assignmentProof;
   const invite = kind === 'portal-invite',
     reminder = kind === 'portal-reminder';
   let heading, body, link;
-  if (invite || reminder) {
+  if (assignmentProof) {
+    ensure(typeof code === 'string' && /^\d{8}$/.test(code));
+    heading = 'Confirma tus avisos de asignación';
+    body =
+      'Escribe ' +
+      code +
+      ' en Mi trabajo para recibir un aviso cuando te asignen una tarea. El código dura hasta 10 minutos. No lo compartas. Si no lo solicitaste, ignora este mensaje.';
+  } else if (assignment) {
+    ensure(
+      typeof id === 'string' &&
+        /^QA-\d{3}$/.test(id) &&
+        typeof project === 'string' &&
+        /^[a-z][a-z0-9-]{0,49}$/.test(project),
+    );
+    heading = 'Tienes una nueva asignación';
+    body =
+      'Te asignaron la tarea ' +
+      id +
+      '. Entra en Mi trabajo con tu cuenta de equipo para revisar el proyecto y los detalles.';
+    link = origin + '/projects?project=' + project + '#work/' + id;
+  } else if (invite || reminder) {
     ensure(!team);
     link = origin + '/portal';
     if (invite) {
@@ -180,15 +202,17 @@ export function noticeMessage(
       '. Entra al portal para consultar el reporte y la conversación. Si tu sesión terminó, usa tu acceso habitual.';
     link = origin + (team ? '/board' : '/report') + '?project=' + project + '#ticket=' + id;
   }
-  const footer = reminder
-    ? 'Puedes desactivar los recordatorios en Mis proyectos, dentro de Ver reportes.'
-    : invite
-      ? 'Este enlace no concede acceso por sí solo. Nunca compartas tu código.'
-      : signIn
-        ? 'ZooBeriah QA · Acceso al portal de clientes'
-        : verification
-          ? 'ZooBeriah QA · Verificación de correo'
-          : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
+  const footer = assignment
+    ? 'Para desactivar estos avisos, abre Mi trabajo y elige «Avisos por correo».'
+    : reminder
+      ? 'Puedes desactivar los recordatorios en Mis proyectos, dentro de Ver reportes.'
+      : invite
+        ? 'Este enlace no concede acceso por sí solo. Nunca compartas tu código.'
+        : signIn
+          ? 'ZooBeriah QA · Acceso al portal de clientes'
+          : verification
+            ? 'ZooBeriah QA · Verificación de correo'
+            : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
   const html =
     '<html lang="es"><body style="background:#f3f6f3;color:#132e32;padding:20px;font:16px/1.55 Arial,sans-serif"><div style="background:white;padding:24px;border-radius:14px;max-width:510px;margin:auto"><strong style="color:#00645a">ZooBeriah · QA</strong><h1 style="font-size:24px;line-height:1.2">' +
     heading +
@@ -199,7 +223,7 @@ export function noticeMessage(
       ? '<p><a style="background:#00645a;color:white;padding:12px 20px;border-radius:8px;display:inline-block;text-decoration:none" href="' +
         link +
         '">' +
-        (invite || reminder ? 'Abrir el portal' : 'Ver reporte') +
+        (assignment ? 'Abrir Mi trabajo' : invite || reminder ? 'Abrir el portal' : 'Ver reporte') +
         '</a></p>'
       : '') +
     '<p style="font-size:14px;color:#4b6564">' +

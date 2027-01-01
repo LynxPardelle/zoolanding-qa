@@ -1,4 +1,6 @@
 import { ensure, exact, denied, hash } from './validation.mjs';
+import { recordAssignment } from './directory.mjs';
+import { appState } from './integrations/github-app.mjs';
 import { assigneeOf } from './board.mjs';
 import { githubRef, githubState, reposOf } from './integrations/github.mjs';
 
@@ -116,6 +118,15 @@ export async function configureRepos({ store, session, grant, registry, pk, site
   const workReposMap = { ...registry.workRepos, [site.id]: repos };
   if (!repos.length) delete workReposMap[site.id];
   const nextRegistry = { ...registry, workRepos: workReposMap, version: registry.version + 1 };
+  if (registry.github?.installed) {
+    const linked = new Set(
+      registry.projects.flatMap((p) => workReposMap[p.id] ?? []).map((repo) => repo.toLowerCase()),
+    );
+    nextRegistry.github = {
+      ...registry.github,
+      installed: registry.github.installed.filter((repo) => linked.has(repo.toLowerCase())),
+    };
+  }
   ensure(Buffer.byteLength(JSON.stringify(nextRegistry)) < 295000, 'Capacidad del catálogo alcanzada.', 409);
   await store.manage({
     session,
@@ -155,7 +166,7 @@ export function boardCapacity(current) {
 }
 
 export async function changeWork(
-  { store, session, grant, registry, site, window, who, auth },
+  { store, session, grant, registry, site, window, who, auth, getGitHub },
   board,
   input,
   sync,
@@ -170,15 +181,23 @@ export async function changeWork(
   const repos = workRepos(registry, site.id);
   const prior = workFields(board, ticket, repos);
   ensure(prior.revision === input.revision && prior.workVersion === input.workVersion, conflict, 409);
-  const { revision, assignee, ...w } = prior;
+  const { revision, assignee, ...fields } = prior;
+  const w = { ...board.work?.[ticket.id], ...fields };
   await store.limit('WORK#' + hash(session.sub), 30);
   if (sync) {
     ensure(w.issue || w.pr, 'Vincula primero un Issue o Pull Request.');
     await store.limit('WORK-GITHUB#' + hash(session.sub), 10);
-    const states = await Promise.all(
-      ['issue', 'pr'].map((type) => (w[type] ? githubState(w[type], type, repos, githubFetch) : '')),
-    );
+    const lookup = async (type) => {
+      if (!w[type]) return '';
+      const authenticated = registry.github?.installed?.some((repo) =>
+        w[type].toLowerCase().startsWith('https://github.com/' + repo.toLowerCase() + '/'),
+      );
+      if (!authenticated) return githubState(w[type], type, repos, githubFetch);
+      return appState(w[type], type, repos, await getGitHub(), githubFetch);
+    };
+    const states = await Promise.all(['issue', 'pr'].map(lookup));
     [w.issueState, w.prState] = states;
+    delete w.githubPoll;
     w.checkedAt = new Date().toISOString();
     if (session.permanent) ensure((await auth.current(session.username)) === session.sub, denied, 403);
   } else {
@@ -187,11 +206,13 @@ export async function changeWork(
       ticket.assignee || !['awaiting', 'done'].includes(ticket.status),
       'Mantén un responsable para el trabajo entregado.',
     );
+    recordAssignment(registry, assignee, ticket, w);
     w.priority = priorityOf(input.priority);
     w.due = dueDate(input.due);
     const issue = githubRef(input.issue, 'issue', repos),
       pr = githubRef(input.pr, 'pr', repos);
     if (issue !== w.issue || pr !== w.pr) {
+      delete w.githubPoll;
       Object.assign(w, { issue, pr, issueState: '', prState: '', checkedAt: '' });
     }
   }

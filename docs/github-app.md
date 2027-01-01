@@ -1,0 +1,19 @@
+# GitHub App and scheduled status reconciliation in TEST
+
+## Activate the integration
+
+1. In [Mi trabajo](work.md), open **Repositorios de GitHub** and add the exact repository names. Link canonical Issues and pull requests in the task editor. **GitHub App** controls automatic status checks across the active projects of the TEST registry. Public checks work independently of App registration.
+2. Sign in with a permanent QA administrator account to register an App. The temporary reviewer account cannot register an App or grant access to an installation. Select a private App for a single owner, or allow public installation to support several owners. This choice controls who can install the App. Review [GitHub visibility](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private) before accepting.
+3. Use **Registrar en GitHub** in the same browser. Keep the suggested name, confirm the read-only permissions and finish within ten minutes. The one-time [manifest exchange](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) binds the request to the same QA session. The server stores the key and webhook secret in the dedicated AWS Secrets Manager resource. Never paste private keys or tokens into the dashboard, chat or support ticket.
+4. Install the App on selected repositories only. Repeat installation for each authorized owner. Return to **GitHub App**, choose **Verificar y activar** on each repository and confirm the verified label. Recheck access after any installation changes. The service verifies the installation and requests short-lived read access for one repository. A verified private operation never retries anonymously.
+5. Enable synchronization and refresh the board. GitHub events are signed over the original request body. The worker reads the latest state from GitHub for the matching installed repository, type and number. Payload content cannot change a QA ticket. Only references already linked to a task are eligible. Issue creation, comments, repository assignments and merging remain explicit actions on GitHub.
+
+## Deployment and operations
+
+Use [the dedicated template](../infra/testing-github.yaml) in the same account and region as QA TEST. Supply its existing Runtime role. The scoped policy allows get and put for one retained secret. Start with the schedule disabled. After deploying a compatible TEST build, check the single target, invocation permission and active registry, then enable the rule and dashboard switch. Both must be enabled for scheduled reconciliation.
+
+EventBridge runs every five minutes. A batch attempts at most three public and four authenticated links. Scheduled checks become eligible again after 15 minutes, ordered by oldest attempt. The actual delay depends on volume, API limits and project availability. Webhooks expedite verified links. A failed lookup preserves the last successful status. The scheduler skips paused or expired projects and checks the registry and board versions at commit. The worker never closes tickets, changes assignees or initiates mail.
+
+To stop synchronization, pause in the panel and disable the rule. For revoked access, remove the installation in GitHub. Remove linked references before detaching a repository from every project. To roll back, retain the secret and registry, use a reviewed build and verify board compatibility before enabling writes. Never print private configuration, raw delivery bodies or return parameters.
+
+Run `npm test`, `npm run build`, and the work, assignment-mail and github-settings browser tests in Chromium and WebKit. Exercise invalid signatures, replay, stale settings, missing permissions, failed API reads and client privacy with synthetic fixtures. Confirm an actual installation separately from simulator tests.
