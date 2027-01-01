@@ -521,7 +521,7 @@ function composeIssue(panel, key, projectTitle, repo, { publishIssue, refresh })
 }
 
 function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
-  const { github, publishIssue, resetIssue } = issues;
+  const { github, publishIssue, resetIssue, verifyIssueAccess } = issues;
   const {
     dialog,
     form,
@@ -629,7 +629,10 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
     const picker = select(
       'repo',
       repos.map((r) => [r, r]),
-      pendingRepo || savedIssue?.[1] || (canCreate && repos.find(writable)) || repos[0],
+      pendingRepo ||
+        savedIssue?.[1] ||
+        (canCreate && (repos.find(writable) || repos.find(installed))) ||
+        repos[0],
     );
     picker.disabled = !!pendingRepo;
     const actions = group('work-draft');
@@ -640,23 +643,35 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
       const url = 'https://github.com/' + repo;
       actions.replaceChildren();
       hint.textContent = '';
-      if (canCreate && writable(repo)) {
+      const check = canCreate && installed(repo) && !writable(repo) && verifyIssueAccess;
+      if (canCreate && (writable(repo) || check)) {
         actions.append(
           button(
-            'Crear Issue',
+            check ? 'Verificar y crear Issue' : 'Crear Issue',
             () => {
               if (dirty()) return error('Guarda los cambios antes de crear el Issue.');
-              dialog.close();
-              dialog.remove();
-              composeIssue(panel, key, p.title, repo, issues);
+              run(async () => {
+                if (check) await verifyIssueAccess(repo);
+                if (!dialog.isConnected || !dialog.open) return;
+                if (!writable(repo))
+                  return error(
+                    'La App solo tiene acceso de lectura. Habilita la escritura de Issues en GitHub o usa «Preparar Issue».',
+                  );
+                dialog.close();
+                dialog.remove();
+                composeIssue(panel, key, p.title, repo, issues);
+              });
             },
             'secondary',
           ),
         );
-        hint.textContent = 'Podrás revisar el texto antes de publicarlo en GitHub.';
-      } else if (t.issuePending) {
+        hint.textContent = check
+          ? 'Comprobaremos el permiso del repositorio antes de abrir el borrador. Todavía no se publicará nada.'
+          : 'Podrás revisar el texto antes de publicarlo en GitHub.';
+      }
+      if (t.issuePending) {
         actions.append(link('Revisar Issues ↗', url + '/issues', 'work-gh-link', true));
-      } else if (!t.issue) {
+      } else if (!t.issue && !(canCreate && writable(repo))) {
         actions.append(
           link(
             'Preparar Issue ↗',
@@ -665,7 +680,7 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
             true,
           ),
         );
-        hint.textContent = canCreate
+        hint.textContent ||= canCreate
           ? 'Para publicar aquí, habilita la escritura de Issues y verifica el repositorio en «GitHub App».'
           : 'El formulario de GitHub incluye solo el folio. Evita datos del cliente y pega aquí el enlace final.';
       }
@@ -884,6 +899,7 @@ export function mountWork({
   save,
   configure,
   sync,
+  verifyIssueAccess,
   publishIssue,
   resetIssue,
   refreshIssues,
@@ -1218,6 +1234,7 @@ export function mountWork({
       people,
       {
         github: state.github,
+        verifyIssueAccess,
         publishIssue: publishIssue && commit(publishIssue, t.id + ' · Issue publicado y vinculado', true),
         resetIssue: resetIssue && commit(resetIssue, t.id + ' · Creación desbloqueada'),
         refresh: refreshIssues,

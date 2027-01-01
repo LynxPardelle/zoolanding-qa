@@ -97,6 +97,7 @@ async function exercise(width) {
     writeStatus = 200;
   const writes = [];
   const github = { connected: true, automatic: true };
+  let issueAccess = false;
   const base = origin + '/projects?project=taller#work';
   const ready = async () => page.locator('#loading').waitFor({ state: 'hidden' });
   const rows = page.locator('.work-list > li');
@@ -192,7 +193,18 @@ async function exercise(width) {
           json: { error: 'Tarea actualizada en otro dispositivo.' },
         });
       const p = projects.find((p) => p.id === input.project);
-      if (file === 'api/work-collaborator') {
+      if (file === 'api/github-settings') {
+        assert.ok(github.canRegister && github.installed.includes(input.repo));
+        assert.deepEqual(input, {
+          action: 'verify',
+          repo: 'ejemplo/otro',
+          registryVersion: version,
+          project: 'taller',
+        });
+        version++;
+        if (issueAccess) github.writable.push(input.repo);
+        return route.fulfill({ json: { ok: true, ...github } });
+      } else if (file === 'api/work-collaborator') {
         assert.equal(input.registryVersion, version++);
         const { alias, name, active } = input;
         const entry = { alias, name, active: active === 'yes' };
@@ -549,17 +561,20 @@ async function exercise(width) {
       exact: true,
     });
     const publish = sheet.getByRole('button', { name: 'Publicar en GitHub' });
+    const verify = sheet.getByRole('button', { name: 'Verificar y crear Issue' });
     const selected = row('estudio', 'QA-001');
     const openTask = () => edit('estudio', 'QA-001');
     await click('Actualizar');
     await openTask();
     assert.equal(await create.count(), 0);
+    assert.equal(await verify.count(), 0);
     await click('Cancelar');
     github.canRegister = true;
     target.enabled = false;
     await click('Actualizar');
     await openTask();
     assert.equal(await create.count(), 0);
+    assert.equal(await verify.count(), 0);
     await click('Cancelar');
     target.enabled = true;
     await click('Actualizar');
@@ -567,6 +582,27 @@ async function exercise(width) {
     assert.equal(await field('repo').inputValue(), repo);
     await field('repo').selectOption(other);
     assert.equal(await create.count(), 0);
+    const beforeVerification = writes.length;
+    await field('priority').selectOption('high');
+    await verify.click();
+    assert.equal(writes.length, beforeVerification);
+    await field('priority').selectOption('');
+    await verify.click();
+    await sheet.getByText(/solo tiene acceso de lectura/).waitFor();
+    assert.ok(await draft.isVisible());
+    assert.equal(await field('title').count(), 0);
+    assert.equal(writes.length, beforeVerification + 1);
+    await fits();
+    issueAccess = true;
+    await verify.click();
+    await field('title').waitFor();
+    assert.match(await sheet.innerText(), /ejemplo\/otro/);
+    assert.equal(await field('title').inputValue(), '');
+    assert.equal(writes.length, beforeVerification + 2);
+    await click('Cancelar');
+    await openTask();
+    assert.equal(await field('repo').inputValue(), other);
+    assert.equal(await verify.count(), 0);
     await field('repo').selectOption(repo);
     await field('priority').selectOption('high');
     await click('Crear Issue');
@@ -635,6 +671,7 @@ async function exercise(width) {
       confirm: 'checked',
     });
     await openTask();
+    await field('repo').selectOption(repo);
     await click('Crear Issue');
     await field('title').fill('  ' + title + ' ');
     await field('body').fill(body);
