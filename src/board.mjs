@@ -62,7 +62,7 @@ function readPin(input, status) {
 }
 
 // A guard against common accidental disclosures in synthetic copy, not a detector for all private data.
-function plain(input, limit = 500) {
+export function plain(input, limit = 500) {
   ensure(typeof input === 'string' && input.length <= limit, 'Usa texto de hasta ' + limit + ' caracteres.');
   const value = input.replaceAll('\r\n', '\n').normalize('NFC');
   const check = value.normalize('NFKC');

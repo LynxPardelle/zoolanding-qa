@@ -466,7 +466,16 @@ async function api(path, body, key) {
     if (key) opt.headers['idempotency-key'] = key;
     // Aggregate actions target the selected row, never the project that opened the dashboard.
     const targeted =
-      overviewEntry && ['team-read', 'work-save', 'work-sync', 'work-repo', 'work-ack'].includes(path);
+      overviewEntry &&
+      [
+        'team-read',
+        'work-save',
+        'work-sync',
+        'work-issue',
+        'work-issue-reset',
+        'work-repo',
+        'work-ack',
+      ].includes(path);
     const payload = targeted ? body : { ...body, project };
     opt.body = JSON.stringify(viaPortal() && path === 'logout' ? {} : payload);
   }
@@ -715,6 +724,11 @@ async function load() {
         save: mutate('work-save'),
         configure: mutate('work-repo'),
         sync: mutate('work-sync'),
+        publishIssue: mutate('work-issue'),
+        resetIssue: mutate('work-issue-reset'),
+        refreshIssues: () => {
+          if (state === current && workView() && !pending) run(load);
+        },
         acknowledge: mutate('work-ack'),
         collaborator: mutate('work-collaborator'),
         githubSettings: openSettings(false),

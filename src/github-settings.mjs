@@ -25,6 +25,7 @@ export function githubSummary(registry, session) {
     connected,
     automatic: cfg.automatic === true,
     installed,
+    writable: installed.filter((repo) => cfg.writable?.some((r) => r.toLowerCase() === repo.toLowerCase())),
     canRegister: !!session.permanent,
     ...(connected && { slug: cfg.slug }),
   };
@@ -54,7 +55,7 @@ async function register({ session, input, store, registry, origin, githubFetch =
         redirect_url: origin + '/github-return',
         hook_attributes: { url: origin + '/api/github-hook', active: true },
         public: input.visibility === 'public',
-        default_permissions: { issues: 'read', pull_requests: 'read' },
+        default_permissions: { issues: 'write', pull_requests: 'read' },
         default_events: ['issues', 'pull_request'],
         request_oauth_on_install: false,
       },
@@ -103,10 +104,10 @@ async function register({ session, input, store, registry, origin, githubFetch =
         data.pem.length <= 16384 &&
         createPrivateKey(data.pem).asymmetricKeyType === 'rsa' &&
         createPrivateKey(data.pem).asymmetricKeyDetails?.modulusLength >= 2048 &&
-        permissions?.issues === 'read' &&
+        permissions?.issues === 'write' &&
         permissions.pull_requests === 'read' &&
         Object.entries(permissions).every(
-          ([key, v]) => ['issues', 'pull_requests', 'metadata'].includes(key) && v === 'read',
+          ([key, v]) => key === 'issues' || (['pull_requests', 'metadata'].includes(key) && v === 'read'),
         ) &&
         Array.isArray(data.events) &&
         data.events.length === 2 &&
@@ -120,7 +121,7 @@ async function register({ session, input, store, registry, origin, githubFetch =
       privateKey: data.pem,
       webhookSecret: data.webhook_secret,
     });
-    return { keyVersion, slug: data.slug, installed: [] };
+    return { keyVersion, slug: data.slug, installed: [], writable: [] };
   } catch {
     throw new Refusal(502, failed);
   }
@@ -144,7 +145,9 @@ export async function manageGitHub(ctx) {
       ensure(session.permanent && cfg.keyVersion, denied, 403);
       const repo = ownerRepos(registry).find((r) => r === input.repo);
       ensure(repo && reposOf(repo).length === 1, notAllowed);
-      await verifyInstallation(await getGitHub(), repo, githubFetch);
+      const { writable } = await verifyInstallation(await getGitHub(), repo, githubFetch);
+      cfg.writable = (cfg.writable ?? []).filter((r) => r.toLowerCase() !== repo.toLowerCase());
+      if (writable) cfg.writable.push(repo);
       cfg.installed = [...new Set([...(cfg.installed ?? []), repo])];
     }
   }
@@ -184,6 +187,21 @@ export async function githubWebhook(deps, event, run) {
     const type = headers['x-github-event'];
     if (!registry.github.automatic || !['issues', 'pull_request'].includes(type)) return 204;
     const data = JSON.parse(body.toString('utf8'));
+    // Ignore metadata-only changes after signature verification. They cannot
+    // affect QA links or technical state. Other actions still cause a fresh read.
+    if (
+      [
+        'assigned',
+        'unassigned',
+        'labeled',
+        'unlabeled',
+        'milestoned',
+        'demilestoned',
+        'review_requested',
+        'review_request_removed',
+      ].includes(data?.action)
+    )
+      return 204;
     const repo = data.repository?.full_name,
       kind = type === 'issues' ? 'issue' : 'pr';
     const item = kind === 'issue' ? data.issue : data.pull_request;

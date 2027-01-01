@@ -2,6 +2,7 @@ import { REGISTRY, compiled } from './landings.mjs';
 import { boardCapacity, workFields, workRepos } from './work.mjs';
 import { githubReference, githubState } from './integrations/github.mjs';
 import { appState } from './integrations/github-app.mjs';
+import { issueWithPull, pullWithIssues } from './integrations/github-discovery.mjs';
 import { ensure } from './validation.mjs';
 
 const seconds = () => Math.floor(Date.now() / 1000);
@@ -34,7 +35,7 @@ export function scheduledGithub(event, context, stage, now = seconds()) {
 }
 
 // The service passes a freshly projected copy of the work map. Only this map and
-// the board lock change. Client tickets, work versions and QA history stay intact.
+// the board lock change. New links advance work versions, never client revisions.
 export function githubTransaction(TableName, { board, registryVersion }) {
   const { pk, sk, version, ttl, work } = board;
   const now = seconds();
@@ -116,10 +117,24 @@ function record(work, kind, state, at) {
   else work.githubPoll = poll;
 }
 
+function discoverable(work) {
+  return !work.pr && work.prAuto !== false && (work.workVersion ?? 0) < Number.MAX_SAFE_INTEGER;
+}
+
+function attach(work, found, at) {
+  Object.assign(work, {
+    ...found,
+    prAuto: true,
+    workVersion: (work.workVersion ?? 0) + 1,
+    checkedAt: new Date(at).toISOString(),
+  });
+  delete work.githubPoll;
+}
+
 function collect(queue, board, repos, installed, trigger, result) {
   for (const ticket of board.tickets) {
     const work = board.work?.[ticket.id];
-    if (!work || (!work.issue && !work.pr)) continue;
+    if (!work || work.issuePending || (!work.issue && !work.pr)) continue;
     try {
       const fields = workFields(board, ticket, repos);
       for (const kind of kinds) {
@@ -127,20 +142,27 @@ function collect(queue, board, repos, installed, trigger, result) {
         const { repo, href, number } = githubReference(fields[kind], kind, repos);
         const authenticated = installed.has(repo.toLowerCase());
         const { attempted } = clocks(work, kind);
+        const discover = authenticated && kind === 'issue' && discoverable(work);
+        let candidate = false;
         if (trigger) {
-          // Webhooks are hints. Ignore their reported state and re-read this exact resource.
-          if (
-            !authenticated ||
-            trigger.kind !== kind ||
-            trigger.number !== number ||
-            trigger.repo.toLowerCase() !== repo.toLowerCase()
-          )
-            continue;
+          if (!authenticated || trigger.repo.toLowerCase() !== repo.toLowerCase()) continue;
+          // A new PR has no saved URL yet. Pool eligible Issues for this repository
+          // into a single PR lookup, regardless of the number of projects.
+          candidate = discover && trigger.kind === 'pr';
+          if (!candidate && (trigger.kind !== kind || trigger.number !== number)) continue;
         } else if (Date.now() - attempted < refreshMs) continue;
-        const key = href.toLowerCase();
-        const task = queue.get(key) ?? { repo, href, kind, authenticated, oldest: attempted, links: [] };
+        const target = candidate ? 'https://github.com/' + repo + '/pull/' + trigger.number : href;
+        const key = target.toLowerCase();
+        const task = queue.get(key) ?? {
+          repo,
+          href: target,
+          kind: candidate ? 'pr' : kind,
+          authenticated,
+          oldest: attempted,
+          links: [],
+        };
         task.oldest = Math.min(task.oldest, attempted);
-        task.links.push({ board, work });
+        task.links.push({ board, work, discover, candidate, number });
         queue.set(key, task);
       }
     } catch {
@@ -268,7 +290,7 @@ export async function runGithub(
         result.skipped++;
         return;
       }
-      let state;
+      let state, related;
       try {
         if (authenticated) {
           config ??= Promise.resolve().then(() => getGitHub());
@@ -277,7 +299,13 @@ export async function runGithub(
             result.skipped++;
             return;
           }
-          state = await appState(href, kind, [repo], app, githubFetch);
+          if (links.some((link) => link.discover)) {
+            related =
+              kind === 'issue'
+                ? await issueWithPull(href, [repo], app, githubFetch)
+                : await pullWithIssues(href, [repo], app, githubFetch);
+            state = related[kind + 'State'];
+          } else state = await appState(href, kind, [repo], app, githubFetch);
         } else {
           state = await githubState(href, kind, [repo], githubFetch);
         }
@@ -286,8 +314,11 @@ export async function runGithub(
         result.failed++;
       }
       const at = Date.now();
-      for (const { board, work } of links) {
-        record(work, kind, state, at);
+      for (const { board, work, discover, candidate, number } of links) {
+        const found = candidate ? related?.issues?.get(number) : related;
+        if (candidate && !found) continue;
+        if (discover && found?.pr) attach(work, found, at);
+        else record(work, kind, state, at);
         dirty.set(board.pk, board);
       }
     }),

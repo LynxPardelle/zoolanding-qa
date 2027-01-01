@@ -96,6 +96,7 @@ async function exercise(width) {
   let version = 5,
     writeStatus = 200;
   const writes = [];
+  const github = { connected: true, automatic: true };
   const base = origin + '/projects?project=taller#work';
   const ready = async () => page.locator('#loading').waitFor({ state: 'hidden' });
   const rows = page.locator('.work-list > li');
@@ -165,7 +166,7 @@ async function exercise(width) {
             today: '2026-07-15',
             registryVersion: version,
             collaborators,
-            github: { connected: true, automatic: true },
+            github,
             projects,
           },
         });
@@ -175,6 +176,16 @@ async function exercise(width) {
       if (file === 'api/logout') return route.fulfill({ json: { ok: true } });
       const input = request.postDataJSON();
       writes.push(input);
+      if (file === 'api/work-issue' && writeStatus === 502) {
+        const target = projects.find((p) => p.id === input.project).tickets.find((t) => t.id === input.id);
+        target.issuePending = true;
+        target.issuePendingRepo = input.repo;
+        target.workVersion++;
+        return route.fulfill({
+          status: 502,
+          json: { error: 'Resultado desconocido.' },
+        });
+      }
       if (writeStatus !== 200)
         return route.fulfill({
           status: writeStatus,
@@ -198,6 +209,21 @@ async function exercise(width) {
         if (file === 'api/work-ack') {
           assert.equal(t.assignee, me);
           t.assignmentUnread = false;
+        } else if (file === 'api/work-issue-reset') {
+          assert.equal(t.issuePending, true);
+          t.issuePending = false;
+          delete t.issuePendingRepo;
+        } else if (file === 'api/work-issue') {
+          assert.equal(input.repo, repo);
+          assert.equal(t.issue, '');
+          assert.equal(t.issuePending, false);
+          Object.assign(t, {
+            issue,
+            issueState: 'open',
+            developmentState: 'todo',
+          });
+          t.workVersion++;
+          return route.fulfill({ json: { ok: true, issue } });
         } else if (file === 'api/work-save') {
           for (const key of ['assignee', 'due', 'priority', 'issue', 'pr']) t[key] = input[key];
         } else {
@@ -506,6 +532,159 @@ async function exercise(width) {
     assert.equal(await rows.count(), 2);
     await fits();
     await click('Anterior');
+    // The page opened on Taller. The Issue must target the selected project, even with the same folio.
+    const task = ticket(1);
+    const other = 'ejemplo/otro';
+    const target = project('estudio', 'Estudio Norte', [task], {
+      repos: [other, repo],
+    });
+    projects = [a, target];
+    Object.assign(github, {
+      installed: [other, repo],
+      writable: [repo],
+      canRegister: false,
+    });
+    const create = sheet.getByRole('button', {
+      name: 'Crear Issue',
+      exact: true,
+    });
+    const publish = sheet.getByRole('button', { name: 'Publicar en GitHub' });
+    const selected = row('estudio', 'QA-001');
+    const openTask = () => edit('estudio', 'QA-001');
+    await click('Actualizar');
+    await openTask();
+    assert.equal(await create.count(), 0);
+    await click('Cancelar');
+    github.canRegister = true;
+    target.enabled = false;
+    await click('Actualizar');
+    await openTask();
+    assert.equal(await create.count(), 0);
+    await click('Cancelar');
+    target.enabled = true;
+    await click('Actualizar');
+    await openTask();
+    assert.equal(await field('repo').inputValue(), repo);
+    await field('repo').selectOption(other);
+    assert.equal(await create.count(), 0);
+    await field('repo').selectOption(repo);
+    await field('priority').selectOption('high');
+    await click('Crear Issue');
+    assert.match(await sheet.locator('.work-error').innerText(), /Guarda los cambios/);
+    await field('priority').selectOption('');
+    await click('Crear Issue');
+    assert.equal(await field('title').inputValue(), '');
+    assert.equal(await field('body').inputValue(), '');
+    const sent = writes.length;
+    const title = 'Ampliar el área del botón';
+    const body = 'En móvil, aumentar el alto.\nComprobar el resultado en pantalla pequeña.';
+    await field('title').fill(title);
+    await field('body').fill('https://example.test');
+    await click('Vista previa');
+    assert.match(await sheet.locator('.work-error').innerText(), /enlaces/);
+    await field('body').fill(body);
+    await click('Vista previa');
+    assert.ok(await publish.isDisabled());
+    assert.match(await sheet.innerText(), /ejemplo\/taller/);
+    assert.doesNotMatch(await sheet.innerText(), /Nota interna|Solicitud privada|Contactar/);
+    assert.equal(await sheet.locator('.work-issue-preview p').textContent(), body);
+    await field('confirm').check();
+    await click('Editar texto');
+    assert.equal(await field('body').inputValue(), body);
+    await click('Vista previa');
+    assert.ok(await publish.isDisabled());
+    assert.equal(writes.length, sent);
+    await field('confirm').check();
+    await fits();
+    await shot('issue');
+    writeStatus = 502;
+    await click('Publicar en GitHub');
+    await sheet.getByText(/Actualiza el tablero/).waitFor();
+    assert.ok(await publish.isHidden());
+    assert.equal(writes.length, sent + 1);
+    page.once('dialog', (d) => d.accept());
+    await click('Volver al tablero');
+    writeStatus = 200;
+    await selected.getByText('Revisar publicación').waitFor();
+    await openTask();
+    assert.equal(await create.count(), 0);
+    assert.equal(await draft.count(), 0);
+    assert.equal(await field('repo').inputValue(), repo);
+    assert.ok(await field('repo').isDisabled());
+    assert.equal(
+      await sheet.getByRole('link', { name: /Revisar Issues/ }).getAttribute('href'),
+      'https://github.com/' + repo + '/issues',
+    );
+    assert.match(await sheet.innerText(), /Publicación sin confirmar/);
+    await field('issue').fill('https://github.com/' + other + '/issues/15');
+    await click('Guardar cambios');
+    assert.match(await sheet.locator('.work-error').innerText(), /publicación pendiente/);
+    await field('issue').fill('');
+    await fits();
+    page.once('dialog', (d) => d.dismiss());
+    await click('Desbloquear creación');
+    assert.equal(writes.length, sent + 1);
+    page.once('dialog', (d) => d.accept());
+    await click('Desbloquear creación');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), {
+      project: 'estudio',
+      id: task.id,
+      revision: 3,
+      workVersion: 1,
+      confirm: 'checked',
+    });
+    await openTask();
+    await click('Crear Issue');
+    await field('title').fill('  ' + title + ' ');
+    await field('body').fill(body);
+    await click('Vista previa');
+    await field('confirm').check();
+    await click('Publicar en GitHub');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), {
+      project: 'estudio',
+      id: task.id,
+      revision: 3,
+      workVersion: 2,
+      repo,
+      title,
+      body,
+      confirm: 'publish',
+    });
+    assert.equal(await page.locator('.work-saved a').getAttribute('href'), issue);
+    assert.match(await selected.innerText(), /Issue #21 · Abierto/);
+    assert.match(await selected.innerText(), /Por iniciar/);
+    await openTask();
+    assert.match(await sheet.innerText(), /Closes #21/);
+    assert.equal(await create.count(), 0);
+    await click('Cancelar');
+    Object.assign(task, {
+      pr,
+      prState: 'open',
+      prAuto: true,
+      developmentState: 'review',
+    });
+    await click('Actualizar');
+    if (width <= 720 && !(await page.locator('.work-filters').isVisible())) await click('Filtros y orden');
+    await filter('github', 'review');
+    assert.equal(await rows.count(), 1);
+    assert.match(await selected.innerText(), /PR detectado/);
+    assert.match(await selected.innerText(), /En revisión de código/);
+    await fits();
+    await openTask();
+    assert.match(await sheet.innerText(), /quitas este PR/);
+    await click('Quitar Issue');
+    await click('Guardar cambios');
+    assert.match(await sheet.locator('.work-error').innerText(), /PR detectado/);
+    page.once('dialog', (d) => d.accept());
+    await click('Cancelar');
+    await click('Limpiar filtros');
+    Object.assign(task, { pr: '', prState: '', prAuto: false, prSuppressed: true, developmentState: 'todo' });
+    await click('Actualizar');
+    await openTask();
+    assert.match(await sheet.innerText(), /La detección está desactivada/);
+    await click('Cancelar');
     projects = [project('sin-tareas', 'Próximo proyecto', [])];
     await click('Actualizar');
     assert.match(await page.innerText('.op-empty'), /configurar los repositorios/);

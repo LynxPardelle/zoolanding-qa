@@ -133,15 +133,19 @@ test('App JWT discovers the installation, scopes a fresh token and reads the exa
   );
 });
 
-test('verification returns only the installation ID and supports accounts installed under different owners', async () => {
+test('verification returns only installation ID and capability for different owners', async () => {
   const first = mock();
   const second = mock({
     app: { id: 55, account: { login: 'another' } },
     grant: { repositories: [{ full_name: 'Another/Tool' }] },
   });
-  assert.deepEqual(await verifyInstallation(config, repo, first.fetcher), { installationId: '42' });
+  assert.deepEqual(await verifyInstallation(config, repo, first.fetcher), {
+    installationId: '42',
+    writable: false,
+  });
   assert.deepEqual(await verifyInstallation(config, 'Another/Tool', second.fetcher), {
     installationId: '55',
+    writable: false,
   });
   assert.equal(first.calls.length, 2);
   assert.equal(second.calls.length, 2);
@@ -183,7 +187,7 @@ test('wrong owner, wrong App, suspended installation or excessive permissions ne
     { app_id: 11 },
     { suspended_at: new Date().toISOString() },
     { permissions: {} },
-    { permissions: { ...permissions, issues: 'write' } },
+    { permissions: { ...permissions, pull_requests: 'write' } },
     { permissions: { ...permissions, contents: 'read' } },
   ]) {
     const { calls, fetcher } = mock({ app });
@@ -231,4 +235,40 @@ test('a failed App call is sanitized and never silently retried without authenti
       assert.equal(calls.length, step + 1);
     }
   }
+});
+
+test('Issues write on an installation does not elevate ordinary checks or expose the token', async () => {
+  const app = { permissions: { ...permissions, issues: 'write' } };
+  const first = mock({ app });
+  assert.deepEqual(await verifyInstallation(config, repo, first.fetcher), {
+    installationId: '42',
+    writable: true,
+  });
+  const reader = mock({ app });
+  assert.equal(await appState(issue.html_url, 'issue', [repo], config, reader.fetcher), 'closed');
+  for (const current of [first, reader])
+    assert.deepEqual(JSON.parse(current.calls[1].body).permissions, {
+      issues: 'read',
+      pull_requests: 'read',
+    });
+  const broad = mock({ app, grant: { permissions: app.permissions } });
+  await assert.rejects(appState(issue.html_url, 'issue', [repo], config, broad.fetcher), rejected());
+  assert.equal(broad.calls.length, 2);
+});
+
+test('technical progression handles reopen, pending validation and closed-without-merge independently', async () => {
+  const { developmentState } = await import('../src/work.mjs');
+  for (const [i, p, expected] of [
+    ['open', '', 'todo'],
+    ['open', 'draft', 'development'],
+    ['open', 'open', 'review'],
+    ['closed', 'merged', 'validation'],
+    ['open', 'closed', 'attention'],
+    ['closed', '', 'attention'],
+    ['open', '', 'todo'],
+  ])
+    assert.equal(
+      developmentState({ issue: issue.html_url, pr: p ? pr.html_url : '', issueState: i, prState: p }),
+      expected,
+    );
 });
