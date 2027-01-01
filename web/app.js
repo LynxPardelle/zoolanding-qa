@@ -724,6 +724,27 @@ async function load() {
         save: mutate('work-save'),
         configure: mutate('work-repo'),
         sync: mutate('work-sync'),
+        verifyIssueAccess: async (repo) => {
+          const valid = () => current === state && workView() && !pending;
+          if (!valid()) throw new Error('Actualiza la vista antes de continuar.');
+          const registryVersion = current.registryVersion;
+          const result = await api('github-settings', { action: 'verify', repo, registryVersion });
+          if (
+            !valid() ||
+            current.registryVersion !== registryVersion ||
+            result.ok !== true ||
+            result.connected !== true ||
+            result.canRegister !== true ||
+            !Array.isArray(result.installed) ||
+            !result.installed.includes(repo) ||
+            !Array.isArray(result.writable)
+          )
+            throw new Error('Actualiza la vista antes de continuar.');
+          // A successful verification advances the registry once, without changing ticket revisions.
+          current.registryVersion = registryVersion + 1;
+          current.github.installed = result.installed;
+          current.github.writable = result.writable;
+        },
         publishIssue: mutate('work-issue'),
         resetIssue: mutate('work-issue-reset'),
         refreshIssues: () => {
