@@ -71,6 +71,10 @@ try {
           '/queue.css',
           '/api/overview?project=zooberiah',
           '/work.js',
+          '/assignment-mail.js',
+          '/github-settings.js',
+          '/github-return',
+          '/github-return.js',
           '/work.css',
           '/api/work?project=zooberiah',
         ]

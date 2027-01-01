@@ -607,3 +607,212 @@
     padding-inline: 9px;
   }
 }
+
+.work-tools,
+.work-roster-title,
+.work-roster-actions,
+.work-notices,
+.work-new-assignment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.work-tools button,
+.work-roster button,
+.work-notices button,
+.work-new-assignment button {
+  width: auto;
+  font-size: 14px;
+  padding: 9px 14px;
+  line-height: 1.3;
+  min-height: 44px;
+}
+.work-tools button[aria-expanded='true'] {
+  background: #123a3a;
+}
+.work-connection {
+  text-align: right;
+  color: var(--green);
+  font-size: 14px;
+  font-weight: 600;
+}
+.work-roster {
+  margin-top: 18px;
+  padding: 20px 22px;
+  border: 1px solid var(--edge);
+  background: white;
+  border-radius: 15px;
+}
+.work-roster-title,
+.work-notices,
+.work-new-assignment {
+  justify-content: space-between;
+}
+.work-roster h2 {
+  margin: 0 0 4px;
+  font-size: 22px;
+}
+.work-roster-title p {
+  margin: 0;
+}
+.work-roster ul {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0 0;
+  max-height: 420px;
+  overflow: auto;
+}
+.work-roster li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px minmax(265px, 1fr) auto;
+  align-items: center;
+  gap: 8px 20px;
+  border-top: 1px solid var(--edge);
+  padding: 15px 0;
+}
+.work-roster li:last-child {
+  padding-bottom: 0;
+}
+.work-roster-person {
+  display: grid;
+  gap: 2px;
+}
+.work-roster .work-state {
+  justify-self: start;
+}
+.work-roster-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.work-roster-metrics b {
+  display: block;
+  font-size: 20px;
+  font-weight: 650;
+}
+.work-notices {
+  margin-top: 18px;
+  background: #e6effa;
+  border: 1px solid #bcd7f2;
+  color: #244f7c;
+  padding: 10px 14px 10px 20px;
+  border-radius: 12px;
+}
+.work-notices button.secondary,
+.work-new-assignment button.secondary {
+  background: white;
+  color: #235786;
+  border: 1px solid #bcd7f2;
+}
+.work-notices button.secondary:hover,
+.work-new-assignment button.secondary:hover {
+  background: #f0f7ff;
+  border-color: #235786;
+}
+.work-new-assignment {
+  grid-column: 1/-1;
+  background: #eef5fd;
+  color: #244f7c;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.work-new-assignment > div {
+  display: grid;
+  gap: 1px;
+}
+.work-notified {
+  box-shadow: inset 3px 0 #4079ad;
+}
+.work-list li:first-child.work-notified {
+  border-top-left-radius: 14px;
+}
+.work-list li:last-child.work-notified {
+  border-bottom-left-radius: 14px;
+}
+@media (max-width: 960px) {
+  .work-roster li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .work-roster .work-state {
+    justify-self: end;
+  }
+  .work-roster-metrics {
+    max-width: 320px;
+  }
+  .work-connection {
+    text-align: left;
+  }
+}
+@media (max-width: 720px) {
+  .work-tools {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .work-tools button,
+  .work-roster-actions button {
+    width: 100%;
+    padding-inline: 5px;
+    font-size: 13px;
+    height: 100%;
+    letter-spacing: -0.01em;
+  }
+  .work-notices {
+    padding: 10px;
+    font-size: 14px;
+    gap: 6px;
+  }
+  .work-roster {
+    padding: 14px;
+  }
+  .work-roster h2 {
+    font-size: 19px;
+  }
+  .work-roster ul {
+    max-height: min(56vh, 460px);
+  }
+  .work-roster-actions {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 6px;
+    width: 100%;
+    grid-column: 1/-1;
+  }
+  .work-roster-actions .op-reset {
+    text-align: center;
+  }
+  .work-roster-metrics {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 440px) {
+  .work-new-assignment button,
+  .work-notices button {
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+  .work-roster-metrics .work-key {
+    font-size: 12px;
+  }
+  .work-notices strong {
+    flex: 1 0 132px;
+  }
+  .work-new-assignment {
+    padding: 10px;
+  }
+}
+
+.work-github-row {
+  display: grid;
+  gap: 5px;
+  overflow-wrap: anywhere;
+  padding: 12px 0;
+  border-top: 1px solid var(--edge);
+}
+.work-github-row button {
+  justify-self: start;
+}

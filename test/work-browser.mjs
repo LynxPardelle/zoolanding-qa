@@ -91,6 +91,7 @@ async function exercise(width) {
   const b = project('estudio', 'Estudio Norte', [ticket(1)], { enabled: false });
   const c = project('revista', 'Revista Agua', []);
   let projects = [a, b, c];
+  const collaborators = [];
   const csrf = crypto.randomUUID();
   let version = 5,
     writeStatus = 200;
@@ -163,6 +164,8 @@ async function exercise(width) {
             me,
             today: '2026-07-15',
             registryVersion: version,
+            collaborators,
+            github: { connected: true, automatic: true },
             projects,
           },
         });
@@ -178,20 +181,30 @@ async function exercise(width) {
           json: { error: 'Tarea actualizada en otro dispositivo.' },
         });
       const p = projects.find((p) => p.id === input.project);
-      if (file === 'api/work-repo') {
+      if (file === 'api/work-collaborator') {
+        assert.equal(input.registryVersion, version++);
+        const { alias, name, active } = input;
+        const entry = { alias, name, active: active === 'yes' };
+        const existing = collaborators.find((c) => c.alias === alias);
+        if (existing) Object.assign(existing, entry);
+        else collaborators.push(entry);
+      } else if (file === 'api/work-repo') {
         assert.equal(input.registryVersion, version++);
         p.repos = input.repos ? input.repos.split(',') : [];
       } else {
         const t = p.tickets.find((t) => t.id === input.id);
         assert.equal(input.revision, t.revision);
         assert.equal(input.workVersion, t.workVersion);
-        if (file === 'api/work-save') {
+        if (file === 'api/work-ack') {
+          assert.equal(t.assignee, me);
+          t.assignmentUnread = false;
+        } else if (file === 'api/work-save') {
           for (const key of ['assignee', 'due', 'priority', 'issue', 'pr']) t[key] = input[key];
         } else {
           assert.equal(file, 'api/work-sync');
           Object.assign(t, { issueState: 'closed', prState: 'merged', checkedAt });
         }
-        t.workVersion++;
+        if (file !== 'api/work-ack') t.workVersion++;
       }
       return route.fulfill({ json: { ok: true } });
     } catch (e) {
@@ -217,6 +230,7 @@ async function exercise(width) {
     assert.match(await row('estudio', 'QA-001').innerText(), /En pausa/);
     assert.doesNotMatch(await page.innerText('.work'), /Solicitud privada|Nota interna/);
     assert.match(await row('estudio', 'QA-001').innerText(), /Inicio · Contactar/);
+    assert.match(await page.innerText('.work-connection'), /Sincronización automática activa/);
     await shot('pendientes');
     await tab('mine').click();
     assert.equal(await rows.count(), 2);
@@ -367,6 +381,116 @@ async function exercise(width) {
     await click('Guardar cambios');
     await sheet.waitFor({ state: 'detached' });
     assert.equal(writes.at(-1).pr, '');
+    const roster = page.locator('#work-roster');
+    const n = page.locator('.work-notices');
+    const ack = row('estudio', 'QA-001').locator('.work-new-assignment button');
+    const person = (alias) =>
+      roster
+        .locator('li')
+        .filter({ has: page.getByRole('button', { name: 'Editar colaborador ' + alias, exact: true }) });
+    const teamShot = async (name) => {
+      if (process.env.QA_TEAM_SHOTS && (width === 390 || width === 1440)) {
+        if (name !== 'avisos' || width === 1440) await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: process.env.QA_TEAM_SHOTS + '/Equipo-' + name + '-' + width + '.png' });
+      }
+    };
+    for (const name of ['GitHub App', 'Avisos por correo'])
+      assert.ok(await page.getByRole('button', { name, exact: true }).isVisible());
+    assert.ok(await n.isHidden());
+    Object.assign(b.tickets[0], { assignmentAt: checkedAt, assignmentUnread: true });
+    Object.assign(a.tickets[0], { assignmentAt: checkedAt, assignmentUnread: true });
+    collaborators.push({ alias: 'qa-diseno', name: 'Diseño', active: true });
+    await click('Actualizar');
+    assert.match(await n.innerText(), /2 asignaciones nuevas/);
+    await click('Directorio');
+    await click('Registrar mi alias');
+    assert.equal(await field('alias').inputValue(), me);
+    await field('name').fill('Coordinación');
+    writeStatus = 409;
+    await click('Guardar colaborador');
+    await sheet.getByText('Tarea actualizada en otro dispositivo.').waitFor();
+    assert.equal(await field('name').inputValue(), 'Coordinación');
+    writeStatus = 200;
+    await click('Guardar colaborador');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), {
+      project: 'taller',
+      registryVersion: 6,
+      name: 'Coordinación',
+      alias: me,
+      active: 'yes',
+    });
+    assert.deepEqual(await person(me).locator('b').allTextContents(), ['3', '1', '2']);
+    await click('Agregar colaborador');
+    const priorWrites = writes.length;
+    await field('name').fill('Desarrollo web');
+    await field('alias').fill('QA-EQUIPO');
+    await click('Guardar colaborador');
+    assert.match(await sheet.locator('.work-error').innerText(), /Ya existe/);
+    assert.equal(writes.length, priorWrites);
+    await field('alias').fill('qa-front');
+    await click('Guardar colaborador');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(await person('qa-front').locator('b').allTextContents(), ['0', '0', '0']);
+    await fits();
+    await teamShot('directorio');
+    await click('Ver tareas de ' + me);
+    assert.equal(await rows.count(), 3);
+    assert.equal(await page.locator('.work-filters [name=assignee]').inputValue(), me);
+    await click('Limpiar filtros');
+    await page.getByRole('searchbox').fill('coordinacion');
+    assert.equal(await rows.count(), 3);
+    await click('Ver avisos');
+    assert.equal(await rows.count(), 2);
+    assert.equal(await page.locator('.work-filters [name="query"]').inputValue(), '');
+    await fits();
+    if (width <= 720) assert.ok((await rows.first().boundingBox()).y < 500);
+    await teamShot('avisos');
+    writeStatus = 409;
+    await ack.click();
+    await row('estudio', 'QA-001').getByText('Tarea actualizada en otro dispositivo.').waitFor();
+    assert.match(await n.innerText(), /2 asignaciones nuevas/);
+    writeStatus = 200;
+    await ack.click();
+    await row('estudio', 'QA-001').waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), { project: 'estudio', id: 'QA-001', revision: 3, workVersion: 1 });
+    assert.match(await n.innerText(), /1 asignación nueva/);
+    await row('taller', 'QA-001').locator('.work-new-assignment button').click();
+    await n.getByText('Estás al día con tus asignaciones').waitFor();
+    await click('Volver a pendientes');
+    assert.ok(await n.isHidden());
+    await click('Directorio');
+    await click('Editar colaborador qa-diseno');
+    assert.ok(await field('alias').evaluate((el) => el.readOnly));
+    await field('active').selectOption('no');
+    await click('Guardar colaborador');
+    await sheet.waitFor({ state: 'detached' });
+    assert.deepEqual(writes.at(-1), {
+      project: 'taller',
+      registryVersion: 8,
+      alias: 'qa-diseno',
+      name: 'Diseño',
+      active: 'no',
+    });
+    assert.match(await person('qa-diseno').innerText(), /En pausa/);
+    await click('Directorio');
+    await edit('taller', 'QA-002');
+    assert.equal(await field('assignee').inputValue(), 'qa-diseno');
+    assert.equal(await field('collaborator').locator('option[value="qa-diseno"]').count(), 0);
+    await click('Cancelar');
+    await edit('taller', 'QA-004');
+    const was = writes.length;
+    await field('assignee').fill('QA-DISENO');
+    await click('Guardar cambios');
+    assert.equal(writes.length, was);
+    assert.match(await sheet.locator('.work-error').innerText(), /en pausa/);
+    await field('collaborator').selectOption('qa-front');
+    assert.equal(await field('assignee').inputValue(), 'qa-front');
+    await fits();
+    await click('Guardar cambios');
+    await sheet.waitFor({ state: 'detached' });
+    assert.equal(writes.at(-1).assignee, 'qa-front');
+    assert.match(await row('taller', 'QA-004').innerText(), /Desarrollo web/);
     projects.push(
       project('libro', 'Edición', [], { unreadable: true }),
       project('marca', 'Identidad', [], { deferred: true }),

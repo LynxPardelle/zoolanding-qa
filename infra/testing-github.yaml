@@ -1,0 +1,50 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Isolated private QA GitHub integration and read-only reconciliation in TEST
+Parameters:
+  ExecutionRole:
+    Type: String
+    AllowedPattern: '^zoolanding-qa-testing-Runtime-[a-zA-Z0-9]+$'
+  ScheduleState:
+    Type: String
+    AllowedValues: [DISABLED, ENABLED]
+    Default: DISABLED
+Resources:
+  AppRegistration:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: zoolanding-qa-testing/github
+      Description: Private QA GitHub App credentials managed by the TEST registration flow
+  AppAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      Roles: [!Ref ExecutionRole]
+      PolicyName: QaTestGitHubApp
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue']
+            Resource: !Ref AppRegistration
+  Reconcile:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: zoolanding-qa-testing-github
+      Description: Check a bounded batch of linked QA Issues and pull requests
+      ScheduleExpression: 'rate(5 minutes)'
+      State: !Ref ScheduleState
+      Targets:
+        - Id: TestGitHub
+          Arn: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:zoolanding-qa-testing'
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 120
+            MaximumRetryAttempts: 0
+  Trigger:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: zoolanding-qa-testing
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt Reconcile.Arn
+      SourceAccount: !Ref AWS::AccountId

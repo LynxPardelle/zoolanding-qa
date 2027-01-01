@@ -28,7 +28,7 @@ export function reposOf(raw) {
 }
 
 // Match the original string before URL parsing can normalize a path or strip whitespace.
-function reference(url, kind, repos) {
+export function githubReference(url, kind, repos) {
   ensure(typeof url === 'string' && url.length <= 200 && (kind === 'issue' || kind === 'pr'), invalidLink);
   const match =
     /^https:\/\/github\.com\/([a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+)\/(issues|pull)\/([1-9][0-9]{0,15})$/.exec(url);
@@ -47,12 +47,12 @@ function reference(url, kind, repos) {
 
 export function githubRef(url, kind, repos) {
   if (url === '' && (kind === 'issue' || kind === 'pr')) return '';
-  return reference(url, kind, repos).href;
+  return githubReference(url, kind, repos).href;
 }
 
-async function payload(response, endpoint) {
+async function payload(response, endpoint, expectedStatus) {
   if (
-    response.status !== 200 ||
+    response.status !== expectedStatus ||
     response.redirected ||
     (response.url && response.url !== endpoint) ||
     !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')) ||
@@ -76,32 +76,42 @@ function matches(value, expected) {
   return typeof value === 'string' && value.toLowerCase() === expected.toLowerCase();
 }
 
-// Only the public repository and GitHub number cross the boundary. Never forward a QA request header.
-export async function githubState(url, kind, repos, fetchImpl = fetch) {
-  const ref = reference(url, kind, repos);
+// Credentials come only from the server-side App adapter. Never forward a QA request header.
+export async function githubRequest(endpoint, fetchImpl, { token, body, deadline } = {}) {
+  ensure(endpoint.startsWith('https://api.github.com/'), unavailable, 502);
+  const timeout = AbortSignal.timeout(3500);
+  const response = await fetchImpl(endpoint, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      accept: 'application/vnd.github+json',
+      'user-agent': 'ZooBeriah-QA',
+      'x-github-api-version': '2026-03-10',
+      ...(token && { authorization: 'Bearer ' + token }),
+      ...(body && { 'content-type': 'application/json' }),
+    },
+    ...(body && { body: JSON.stringify(body) }),
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: deadline ? AbortSignal.any([deadline, timeout]) : timeout,
+  });
+  if (
+    response.status === 429 ||
+    (response.status === 403 &&
+      (response.headers.has('retry-after') || response.headers.get('x-ratelimit-remaining') === '0'))
+  ) {
+    await response.body?.cancel();
+    throw new Refusal(429, limited);
+  }
+  return payload(response, endpoint, body ? 201 : 200);
+}
+
+export async function githubState(url, kind, repos, fetchImpl = fetch, installation) {
+  const ref = githubReference(url, kind, repos);
   try {
-    const response = await fetchImpl(ref.endpoint, {
-      method: 'GET',
-      headers: {
-        accept: 'application/vnd.github+json',
-        'user-agent': 'ZooBeriah-QA',
-        'x-github-api-version': '2026-03-10',
-      },
-      credentials: 'omit',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(3500),
-    });
-    if (
-      response.status === 429 ||
-      (response.status === 403 &&
-        (response.headers.has('retry-after') || response.headers.get('x-ratelimit-remaining') === '0'))
-    ) {
-      await response.body?.cancel();
-      throw new Refusal(429, limited);
-    }
-    const data = await payload(response, ref.endpoint);
+    const { token, deadline } = installation ?? {};
+    const data = await githubRequest(ref.endpoint, fetchImpl, { token, deadline });
     ensure(
       data?.number === ref.number &&
         matches(data.url, ref.endpoint) &&
@@ -122,7 +132,7 @@ export async function githubState(url, kind, repos, fetchImpl = fetch) {
     }
     ensure(
       matches(data.base?.repo?.full_name, ref.repo) &&
-        data.base.repo.private === false &&
+        (data.base.repo.private === false || (token && data.base.repo.private === true)) &&
         typeof data.merged === 'boolean' &&
         typeof data.draft === 'boolean' &&
         (!data.merged || (data.state === 'closed' && !data.draft)),
