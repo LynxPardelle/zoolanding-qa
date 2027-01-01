@@ -21,10 +21,16 @@ To opt into personal mail, register your own alias and use **Avisos por correo**
 
 - Under **Repositorios de GitHub**, register up to three distinct owner/repository pairs per project. A repository can be shared by multiple projects. Remove its links from that project before detaching it.
 - In the editor, paste the canonical HTTPS link of an existing Issue and/or pull request on github.com. Each ticket supports one of each. These may be in different configured repositories.
-- **Preparar Issue** opens the GitHub form with a generic title containing the folio. **Preparar PR** opens the repository comparison. Confirm visibility and permissions in GitHub and review all content before submitting. Keep client data, screenshots and internal notes out of public repositories. Return to the editor, paste the final links and save.
+- **Crear Issue** is available to permanent administrators with a verified writable installation. See [review and recovery](github-app.md#publish-an-issue). Without write access, **Preparar Issue** opens the GitHub form with a generic title containing the folio. **Preparar PR** opens the repository comparison. Confirm visibility and permissions in GitHub and review all content before submitting. Keep client data, screenshots and internal notes out of public repositories. Return to the editor, paste the final links and save.
 - **Consultar estado en GitHub** rechecks the saved references on demand. With automatic sync enabled, the scheduler checks batches of linked Issues and pull requests in active projects. Verified installations also receive signed webhook notifications. See [GitHub App setup and reconciliation](github-app.md).
 - The board stores state and check times. A changed link invalidates the cached states. A lookup failure preserves the last successful result. No report text, attachment, QA authorization or client identifier is sent to GitHub.
-- There are no GitHub write permissions. Neither a closed Issue nor a merged PR approves a report, publishes a release, deploys code or sends a message. Continue the existing review and release process.
+- Neither a closed Issue nor a merged PR approves a report, publishes a release, deploys code or sends a message. Continue the existing review and release process.
+
+## Automatic technical progress
+
+For installed repositories, [link a PR to an Issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue) in GitHub. For example, include `Closes #31` in the description of a PR targeting the default branch. A single unambiguous closing relationship inside the same repository is eligible. Ambiguous matches and forks require a manual link. Manually removing a PR suppresses automatic detection for the same Issue. Changing the Issue clears that preference. A failed relationship lookup falls back to an authenticated state check.
+
+The GitHub filter shows **Por iniciar** for an open Issue, **En desarrollo** for a draft PR, **En revisión de código** for an open PR and **Para validar** for a merge. A closed unmerged PR or an Issue closed without a known PR outcome shows **Requiere atención**. These technical states reflect the most recent successful checks. Reopening can move them backwards. QA workflow, client approval and deployment stay separate.
 
 ## Access, verification and recovery
 

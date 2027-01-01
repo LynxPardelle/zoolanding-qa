@@ -46,7 +46,7 @@ async function exercise(width) {
     name: 'QA Demo',
     public: visibility === 'public',
     redirect_url: origin + '/github-return',
-    default_permissions: { issues: 'read', pull_requests: 'read' },
+    default_permissions: { issues: 'write', pull_requests: 'read' },
   });
   await page.route('**/*', async (route) => {
     const request = route.request(),
@@ -137,6 +137,7 @@ async function exercise(width) {
         if (!allowVerification)
           return route.fulfill({ status: 409, json: { error: 'Falta instalar la App en el repositorio.' } });
         github.installed = [repo];
+        github.writable = [repo];
       }
       registryVersion++;
       return route.fulfill({ json: { ok: true } });
@@ -234,6 +235,8 @@ async function exercise(width) {
     await update(verify);
     await open();
     assert.match(await modal.innerText(), /App verificada/);
+    assert.match(await modal.innerText(), /Creación de Issues habilitada/);
+    assert.match(await modal.innerText(), /30 minutos/);
     assert.ok(await button('Volver a verificar ' + repo).isVisible());
     await button('Cerrar panel').click();
     github.canRegister = false;

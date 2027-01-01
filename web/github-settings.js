@@ -58,7 +58,7 @@ export function openGitHub({ root, state, request, refresh }) {
     element('h3', flags.automatic ? 'Sincronización activa' : 'Sincronización en pausa'),
     element(
       'p',
-      'Cada cinco minutos se revisa un lote de enlaces de proyectos activos. Los cambios en GitHub no cierran ni aprueban reportes de QA.',
+      'Con la sincronización activa, GitHub avisa de los cambios y cada 30 minutos se revisa un lote de enlaces como respaldo. El avance de desarrollo se muestra por separado de la aprobación de QA.',
       'op-muted',
     ),
     action(flags.automatic ? 'Pausar sincronización' : 'Activar sincronización', () =>
@@ -74,7 +74,7 @@ export function openGitHub({ root, state, request, refresh }) {
       element('h3', 'Aplicación registrada'),
       element(
         'p',
-        'Instala la App solo en los repositorios que vas a usar. Después vuelve aquí y comprueba el acceso de cada uno para activar sus eventos.',
+        'Instala la App solo en los repositorios que vas a usar. Verifica cada uno para activar sus eventos. Para crear Issues, concede lectura y escritura de Issues en GitHub, acepta el cambio de permisos y pulsa «Volver a verificar».',
         'op-muted',
       ),
     );
@@ -105,7 +105,7 @@ export function openGitHub({ root, state, request, refresh }) {
         label,
         element(
           'p',
-          'Para cuentas distintas elige la opción pública. Conserva el nombre sugerido al confirmar el registro en GitHub. Después elige los repositorios. Solo se solicita lectura.',
+          'Para cuentas distintas elige la opción pública. Conserva el nombre sugerido y elige los repositorios. La App solicita lectura y escritura de Issues y solo lectura de Pull Requests y metadatos.',
           'op-muted',
         ),
         action('Registrar en GitHub ↗', () => send({ action: 'prepare', visibility: select.value }), ''),
@@ -122,7 +122,14 @@ export function openGitHub({ root, state, request, refresh }) {
     const line = element('div', '', 'work-github-row');
     line.append(
       element('strong', repo),
-      element('span', installed ? 'App verificada' : 'Consulta pública', 'op-muted'),
+      element(
+        'span',
+        installed
+          ? 'App verificada · ' +
+              (flags.writable?.includes(repo) ? 'Creación de Issues habilitada' : 'Solo lectura')
+          : 'Consulta pública',
+        'op-muted',
+      ),
     );
     if (flags.connected && flags.canRegister) {
       const verify = action(installed ? 'Volver a verificar' : 'Verificar y activar', () =>

@@ -41,7 +41,7 @@ async function prepare(ctx, call) {
     id: 1234,
     slug: 'example-app',
     name: start.manifest.name,
-    permissions: { issues: 'read', pull_requests: 'read', metadata: 'read' },
+    permissions: { issues: 'write', pull_requests: 'read', metadata: 'read' },
     events: ['issues', 'pull_request'],
     pem,
     webhook_secret: secret,
@@ -61,7 +61,7 @@ test('registration is permanent-manager only, consent bound, one-use and never p
   const { start, result, input } = await prepare(ctx, call);
   assert.equal(start.manifest.public, false);
   assert.equal(start.manifest.hook_attributes.url, ctx.origin + '/api/github-hook');
-  assert.deepEqual(start.manifest.default_permissions, { issues: 'read', pull_requests: 'read' });
+  assert.deepEqual(start.manifest.default_permissions, { issues: 'write', pull_requests: 'read' });
   ctx.session.pk = 'other';
   await assert.rejects(call(input), { status: 403 });
   ctx.session.pk = 's';
@@ -71,6 +71,7 @@ test('registration is permanent-manager only, consent bound, one-use and never p
     connected: true,
     automatic: false,
     installed: [],
+    writable: [],
     canRegister: true,
     slug: 'example-app',
   });
@@ -86,7 +87,8 @@ test('registration rejects scope escalation, forged responses and stale settings
   const { ctx, call } = fixture();
   for (const mutate of [
     (r) => (r.permissions.contents = 'read'),
-    (r) => (r.permissions.issues = 'write'),
+    (r) => (r.permissions.pull_requests = 'write'),
+    (r) => (r.permissions.issues = 'read'),
     (r) => (r.name = 'other'),
     (r) => (r.events = []),
     (r) => (r.slug = '../other'),

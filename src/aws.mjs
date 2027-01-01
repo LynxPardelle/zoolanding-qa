@@ -4,11 +4,7 @@ import {
   AdminInitiateAuthCommand,
   ChangePasswordCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
-import {
-  SecretsManagerClient,
-  GetSecretValueCommand,
-  PutSecretValueCommand,
-} from '@aws-sdk/client-secrets-manager';
+import { githubStorage } from './github-storage.mjs';
 import { githubTransaction } from './github-sync.mjs';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
@@ -31,8 +27,6 @@ export function aws(config) {
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const idp = new CognitoIdentityProviderClient({});
   const UserPoolId = config.QA_POOL;
-  const secrets = config.QA_STAGE === 'testing' ? new SecretsManagerClient({ maxAttempts: 1 }) : null;
-  const SecretId = 'zoolanding-qa-testing/github';
   async function current(Username) {
     try {
       const user = await idp.send(new AdminGetUserCommand({ UserPoolId, Username }));
@@ -44,20 +38,7 @@ export function aws(config) {
   }
   return {
     stage: config.QA_STAGE,
-    async getGitHub() {
-      ensure(secrets, denied, 403);
-      const { Item } = await ddb.send(new GetCommand({ TableName, Key: REGISTRY, ConsistentRead: true }));
-      const VersionId = Item?.github?.keyVersion;
-      ensure(VersionId, denied, 403);
-      const data = await secrets.send(new GetSecretValueCommand({ SecretId, VersionId }));
-      return JSON.parse(data.SecretString);
-    },
-    async saveGitHub(ClientRequestToken, value) {
-      ensure(secrets, denied, 403);
-      await secrets.send(
-        new PutSecretValueCommand({ SecretId, ClientRequestToken, SecretString: JSON.stringify(value) }),
-      );
-    },
+    ...githubStorage(config.QA_STAGE, TableName, ddb),
     origin: config.QA_ORIGIN,
     send: config.QA_STAGE === 'testing' ? sender(config.QA_ORIGIN) : undefined,
     notify: config.QA_STAGE === 'testing' ? notifier(config.QA_ORIGIN) : undefined,

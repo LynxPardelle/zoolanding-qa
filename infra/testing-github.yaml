@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Isolated private QA GitHub integration and read-only reconciliation in TEST
+Description: Isolated private QA GitHub integration and reconciliation in TEST
 Parameters:
   ExecutionRole:
     Type: String
@@ -8,8 +8,17 @@ Parameters:
     Type: String
     AllowedValues: [DISABLED, ENABLED]
     Default: DISABLED
+  LegacySecret:
+    Type: String
+    AllowedValues: [Transition, Retired, Restore]
+    Default: Retired
+    Description: Transition retains the existing managed secret. Restore only authorizes the retained copy.
+Conditions:
+  ManageLegacy: !Equals [!Ref LegacySecret, Transition]
+  RestoreLegacy: !Equals [!Ref LegacySecret, Restore]
 Resources:
   AppRegistration:
+    Condition: ManageLegacy
     Type: AWS::SecretsManager::Secret
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
@@ -25,14 +34,31 @@ Resources:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Action: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue']
-            Resource: !Ref AppRegistration
+            Action: ssm:GetParameter
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/zoolanding-qa-testing/github/*'
+          - Effect: Allow
+            Action: ssm:PutParameter
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/zoolanding-qa-testing/github/*'
+            Condition:
+              StringEquals:
+                ssm:Overwrite: 'false'
+          - !If
+            - ManageLegacy
+            - Effect: Allow
+              Action: ['secretsmanager:GetSecretValue', 'secretsmanager:PutSecretValue']
+              Resource: !Ref AppRegistration
+            - !If
+              - RestoreLegacy
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:zoolanding-qa-testing/github-??????'
+              - !Ref AWS::NoValue
   Reconcile:
     Type: AWS::Events::Rule
     Properties:
       Name: zoolanding-qa-testing-github
       Description: Check a bounded batch of linked QA Issues and pull requests
-      ScheduleExpression: 'rate(5 minutes)'
+      ScheduleExpression: 'rate(30 minutes)'
       State: !Ref ScheduleState
       Targets:
         - Id: TestGitHub

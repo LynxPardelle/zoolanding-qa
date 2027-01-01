@@ -25,19 +25,21 @@ function jwt({ appId, privateKey, installationId = '' }) {
   return input + '.' + sign('RSA-SHA256', Buffer.from(input), key).toString('base64url');
 }
 
-function readOnly(scope) {
+function allowed(scope, issues = 'read', writing = false) {
   return (
-    scope?.issues === 'read' &&
-    scope.pull_requests === 'read' &&
+    scope?.issues === issues &&
+    (writing || scope.pull_requests === 'read') &&
     Object.entries(scope).every(
-      ([name, value]) => (name === 'metadata' || Object.hasOwn(permissions, name)) && value === 'read',
+      ([name, value]) =>
+        name === 'issues' ||
+        ((name === 'metadata' || (!writing && name === 'pull_requests')) && value === 'read'),
     )
   );
 }
 
 // Resolve the installation for this repository, even when a specific installation is pinned.
 // Neither the JWT nor the resulting single-repository token survives the calling operation.
-async function authorize(config, repo, fetchImpl, deadline) {
+async function authorize(config, repo, fetchImpl, deadline, writing = false) {
   const [owner, name] = repo.split('/');
   const app = jwt(config);
   const installation = await githubRequest(
@@ -48,6 +50,7 @@ async function authorize(config, repo, fetchImpl, deadline) {
       deadline,
     },
   );
+  const writable = allowed(installation.permissions, 'write');
   ensure(
     Number.isSafeInteger(installation.id) &&
       installation.id > 0 &&
@@ -55,12 +58,16 @@ async function authorize(config, repo, fetchImpl, deadline) {
       (!config.installationId || String(installation.id) === config.installationId) &&
       same(installation.account?.login, owner) &&
       installation.suspended_at === null &&
-      readOnly(installation.permissions),
+      (writable || (!writing && allowed(installation.permissions))),
   );
   const grant = await githubRequest(
     'https://api.github.com/app/installations/' + installation.id + '/access_tokens',
     fetchImpl,
-    { token: app, deadline, body: { repositories: [name], permissions } },
+    {
+      token: app,
+      deadline,
+      body: { repositories: [name], permissions: writing ? { issues: 'write' } : permissions },
+    },
   );
   const expiration = Date.parse(grant.expires_at);
   const now = Date.now();
@@ -70,13 +77,13 @@ async function authorize(config, repo, fetchImpl, deadline) {
       typeof grant.expires_at === 'string' &&
       expiration > now &&
       expiration <= now + 3660000 &&
-      readOnly(grant.permissions) &&
+      allowed(grant.permissions, writing ? 'write' : 'read', writing) &&
       (!Object.hasOwn(grant, 'repository_selection') || grant.repository_selection === 'selected') &&
       Array.isArray(grant.repositories) &&
       grant.repositories.length === 1 &&
       same(grant.repositories[0].full_name, repo),
   );
-  return { installationId: String(installation.id), token: grant.token };
+  return { installationId: String(installation.id), token: grant.token, writable };
 }
 
 function sanitized(error) {
@@ -89,8 +96,19 @@ export async function verifyInstallation(config, repo, fetchImpl = fetch) {
   const repos = reposOf(repo);
   ensure(repos.length === 1 && repos[0] === repo);
   try {
-    const { installationId } = await authorize(config, repo, fetchImpl, AbortSignal.timeout(7000));
-    return { installationId };
+    const { installationId, writable } = await authorize(config, repo, fetchImpl, AbortSignal.timeout(7000));
+    return { installationId, writable };
+  } catch (error) {
+    throw sanitized(error);
+  }
+}
+
+export async function withRepository(config, repo, fetchImpl, deadline, run) {
+  const repositories = reposOf(repo);
+  ensure(repositories.length === 1 && repositories[0] === repo);
+  try {
+    const { token } = await authorize(config, repo, fetchImpl, deadline);
+    return await run({ token, deadline });
   } catch (error) {
     throw sanitized(error);
   }
@@ -98,11 +116,37 @@ export async function verifyInstallation(config, repo, fetchImpl = fetch) {
 
 export async function appState(url, kind, repos, config, fetchImpl = fetch) {
   const { repo, href } = githubReference(url, kind, repos);
+  return withRepository(config, repo, fetchImpl, AbortSignal.timeout(7000), (access) =>
+    githubState(href, kind, [repo], fetchImpl, access),
+  );
+}
+
+// Mint a separate single-repository, Issues-only grant. Reserve the ticket after
+// authorization, immediately before the one outbound create. Never retry a POST.
+export async function publishIssue(config, repo, draft, reserve, fetchImpl = fetch) {
+  const repos = reposOf(repo);
+  ensure(repos.length === 1 && repos[0] === repo);
+  const deadline = AbortSignal.timeout(8000);
+  let access;
   try {
-    const deadline = AbortSignal.timeout(7000);
-    const { token } = await authorize(config, repo, fetchImpl, deadline);
-    return await githubState(href, kind, [repo], fetchImpl, { token, deadline });
+    access = await authorize(config, repo, fetchImpl, deadline, true);
   } catch (error) {
     throw sanitized(error);
   }
+  await reserve();
+  const endpoint = 'https://api.github.com/repos/' + repo;
+  const created = await githubRequest(endpoint + '/issues', fetchImpl, {
+    token: access.token,
+    deadline,
+    body: { title: draft.title, body: draft.body },
+  });
+  const reference = githubReference(created.html_url, 'issue', repos);
+  ensure(
+    !Object.hasOwn(created, 'pull_request') &&
+      reference.number === created.number &&
+      same(reference.endpoint, created.url) &&
+      same(created.repository_url, endpoint) &&
+      created.state === 'open',
+  );
+  return reference.href;
 }

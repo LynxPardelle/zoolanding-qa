@@ -1,6 +1,7 @@
 import { ensure, exact, denied, hash } from './validation.mjs';
 import { recordAssignment } from './directory.mjs';
 import { appState } from './integrations/github-app.mjs';
+import { issueWithPull } from './integrations/github-discovery.mjs';
 import { assigneeOf } from './board.mjs';
 import { githubRef, githubState, reposOf } from './integrations/github.mjs';
 
@@ -46,6 +47,18 @@ function priorityOf(value) {
   return value;
 }
 
+// Derived technical progress can move backwards on a reopen. Never infer a
+// customer decision, deployment or sign-off from a GitHub change.
+export function developmentState({ issue, pr, issueState, prState }) {
+  if (pr && prState === 'merged') return 'validation';
+  if (pr && prState === 'closed') return 'attention';
+  if (pr && prState === 'open') return 'review';
+  if (pr && prState === 'draft') return 'development';
+  if (issue && issueState === 'closed') return 'attention';
+  if (issue && issueState === 'open') return 'todo';
+  return '';
+}
+
 // Planning fields live alongside the private board, never inside its client-facing ticket projection.
 export function workFields(board, ticket, repos) {
   const w = board.work?.[ticket.id] ?? {};
@@ -85,6 +98,10 @@ export function workFields(board, ticket, repos) {
     issueState,
     prState,
     checkedAt,
+    ...(w.issuePending && { issuePending: true, issuePendingRepo: w.issuePending.repo }),
+    ...(issue && !pr && w.prAuto === false && { prSuppressed: true }),
+    ...(pr && w.prAuto === true && { prAuto: true }),
+    ...((issue || pr) && { developmentState: developmentState({ issue, pr, issueState, prState }) }),
   };
 }
 
@@ -104,6 +121,11 @@ export async function configureRepos({ store, session, grant, registry, pk, site
     repoBoard = { pk, version: board?.version ?? 0 };
     if (board?.ttl > Math.floor(Date.now() / 1000)) {
       for (const w of Object.values(board.work ?? {})) {
+        ensure(
+          !w.issuePending || names.includes(w.issuePending.repo.toLowerCase()),
+          'Resuelve la publicación pendiente antes de quitar el repositorio.',
+          409,
+        );
         for (const type of ['issue', 'pr'])
           if (w[type]) {
             ensure(
@@ -125,6 +147,9 @@ export async function configureRepos({ store, session, grant, registry, pk, site
     nextRegistry.github = {
       ...registry.github,
       installed: registry.github.installed.filter((repo) => linked.has(repo.toLowerCase())),
+      ...(registry.github.writable && {
+        writable: registry.github.writable.filter((repo) => linked.has(repo.toLowerCase())),
+      }),
     };
   }
   ensure(Buffer.byteLength(JSON.stringify(nextRegistry)) < 295000, 'Capacidad del catálogo alcanzada.', 409);
@@ -181,8 +206,43 @@ export async function changeWork(
   const repos = workRepos(registry, site.id);
   const prior = workFields(board, ticket, repos);
   ensure(prior.revision === input.revision && prior.workVersion === input.workVersion, conflict, 409);
-  const { revision, assignee, ...fields } = prior;
-  const w = { ...board.work?.[ticket.id], ...fields };
+  const {
+    revision,
+    assignee,
+    workVersion,
+    priority,
+    due,
+    issue: priorIssue,
+    pr: priorPr,
+    issueState,
+    prState,
+    checkedAt,
+  } = prior;
+  const w = {
+    ...board.work?.[ticket.id],
+    workVersion,
+    priority,
+    due,
+    issue: priorIssue,
+    pr: priorPr,
+    issueState,
+    prState,
+    checkedAt,
+  };
+  if (w.issuePending) {
+    ensure(
+      !sync &&
+        session.permanent &&
+        typeof input.issue === 'string' &&
+        Date.now() - w.issuePending.at >= 30000 &&
+        input.issue
+          .toLowerCase()
+          .startsWith('https://github.com/' + w.issuePending.repo.toLowerCase() + '/issues/'),
+      'Publicación pendiente. Revisa el repositorio y vincula el Issue creado o confirma que no existe.',
+      409,
+    );
+    delete w.issuePending;
+  }
   await store.limit('WORK#' + hash(session.sub), 30);
   if (sync) {
     ensure(w.issue || w.pr, 'Vincula primero un Issue o Pull Request.');
@@ -195,8 +255,20 @@ export async function changeWork(
       if (!authenticated) return githubState(w[type], type, repos, githubFetch);
       return appState(w[type], type, repos, await getGitHub(), githubFetch);
     };
-    const states = await Promise.all(['issue', 'pr'].map(lookup));
-    [w.issueState, w.prState] = states;
+    if (
+      w.issue &&
+      !w.pr &&
+      w.prAuto !== false &&
+      registry.github?.installed?.some((r) =>
+        w.issue.toLowerCase().startsWith('https://github.com/' + r.toLowerCase() + '/'),
+      )
+    ) {
+      const state = await issueWithPull(w.issue, repos, await getGitHub(), githubFetch);
+      w.issueState = state.issueState;
+      if (state.pr) Object.assign(w, { pr: state.pr, prState: state.prState, prAuto: true });
+    } else {
+      [w.issueState, w.prState] = await Promise.all(['issue', 'pr'].map(lookup));
+    }
     delete w.githubPoll;
     w.checkedAt = new Date().toISOString();
     if (session.permanent) ensure((await auth.current(session.username)) === session.sub, denied, 403);
@@ -212,6 +284,10 @@ export async function changeWork(
     const issue = githubRef(input.issue, 'issue', repos),
       pr = githubRef(input.pr, 'pr', repos);
     if (issue !== w.issue || pr !== w.pr) {
+      if (issue !== w.issue) {
+        ensure(!(w.prAuto === true && w.pr && pr === w.pr), 'Quita el PR detectado al cambiar el Issue.');
+        delete w.prAuto;
+      } else if (pr !== w.pr) w.prAuto = false;
       delete w.githubPoll;
       Object.assign(w, { issue, pr, issueState: '', prState: '', checkedAt: '' });
     }
