@@ -1,4 +1,5 @@
 import { personalIndex, activityOf } from './team.mjs';
+import { assignmentReader } from './directory.mjs';
 import { workFields, workRepos } from './work.mjs';
 import { Board } from './board.mjs';
 import { publicClients } from './clients.mjs';
@@ -57,7 +58,7 @@ function latestRound(rounds, tickets) {
   return { id, name, release, phase, total: members.length, approved };
 }
 
-async function summarize(store, site, now, team, workRegistry) {
+async function summarize(store, site, now, team, workRegistry, identity) {
   const result = {
     id: '',
     title: 'Proyecto no disponible',
@@ -113,13 +114,19 @@ async function summarize(store, site, now, team, workRegistry) {
       board && board.ttl === result.endsAt && Array.isArray(board.tickets) && board.tickets.length <= 100,
     );
     const seen = team ? await personalIndex(store, pk, team) : null;
+    const assigned = identity ? await assignmentReader(store, pk, identity) : undefined;
     const tickets = new Board(pages, board.tickets, board.lastTicket).list(true).map((t) => {
       const summary = ticketSummary(t);
       if (workRegistry) {
         const page = pages.find((p) => p.id === t.page);
         const target = page?.targets.find((c) => c.id === t.target);
         const context = [page?.title, target?.label].filter(Boolean).join(' · ');
-        return { ...summary, ...workFields(board, t, result.repos), context };
+        return {
+          ...summary,
+          ...workFields(board, t, result.repos),
+          context,
+          ...assigned?.(t, board.work?.[t.id]),
+        };
       }
       if (!team) return summary;
       valid(Number.isSafeInteger(t.revision) && t.revision > 0);
@@ -150,6 +157,7 @@ export async function overview({ store, registry, now, team, work }) {
         now,
         team,
         work ? registry : null,
+        work?.session ? work : undefined,
       );
   }
   await Promise.all(Array.from({ length: Math.min(projects.length, 4) }, worker));

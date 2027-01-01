@@ -465,7 +465,8 @@ async function api(path, body, key) {
     if (state) opt.headers['x-qa-csrf'] = state.csrf;
     if (key) opt.headers['idempotency-key'] = key;
     // Aggregate actions target the selected row, never the project that opened the dashboard.
-    const targeted = overviewEntry && ['team-read', 'work-save', 'work-sync', 'work-repo'].includes(path);
+    const targeted =
+      overviewEntry && ['team-read', 'work-save', 'work-sync', 'work-repo', 'work-ack'].includes(path);
     const payload = targeted ? body : { ...body, project };
     opt.body = JSON.stringify(viaPortal() && path === 'logout' ? {} : payload);
   }
@@ -664,8 +665,9 @@ async function load() {
           saved = false;
         await run(async () => {
           try {
-            const payload =
-              path === 'work-repo' ? { ...input, registryVersion: current.registryVersion } : input;
+            const payload = ['work-repo', 'work-collaborator'].includes(path)
+              ? { ...input, registryVersion: current.registryVersion }
+              : input;
             const result = await api(path, payload);
             if (result.ok !== true) throw new Error();
             if (current !== state || !workView()) return;
@@ -685,6 +687,27 @@ async function load() {
         workFilters = { ...workFilters, focus: { project, id: work[1] } };
         history.replaceState(null, '', location.pathname + location.search + '#work');
       }
+      const openSettings = (mail) => async () => {
+        const valid = () => current === state && workView() && !pending;
+        if (!valid()) return;
+        try {
+          const open = mail
+            ? (await import('./assignment-mail.js')).openAssignmentMail
+            : (await import('./github-settings.js')).openGitHub;
+          if (valid() && !overviewRoot.querySelector('dialog[open]'))
+            await open({
+              root: overviewRoot,
+              state: current,
+              request: async (body) => {
+                if (!valid()) throw new Error('Actualiza la vista antes de continuar.');
+                return api(mail ? 'assignment-mail' : 'github-settings', body);
+              },
+              refresh: () => valid() && run(load),
+            });
+        } catch (e) {
+          if (valid()) message(e);
+        }
+      };
       workFilters = mountWork({
         root: overviewRoot,
         state,
@@ -692,6 +715,10 @@ async function load() {
         save: mutate('work-save'),
         configure: mutate('work-repo'),
         sync: mutate('work-sync'),
+        acknowledge: mutate('work-ack'),
+        collaborator: mutate('work-collaborator'),
+        githubSettings: openSettings(false),
+        assignmentMail: openSettings(true),
       });
     } else if (notifications) {
       const current = state;

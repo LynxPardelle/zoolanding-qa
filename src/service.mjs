@@ -1,3 +1,6 @@
+import { acknowledge, collaborators, configureCollaborator, recordAssignment } from './directory.mjs';
+import { assignmentMail, notifyAssignment } from './assignment-mail.mjs';
+import { manageGitHub, githubSummary } from './github-settings.mjs';
 import { boardCapacity, changeWork, configureRepos, fitWorkResponse, workIdentity } from './work.mjs';
 import { markTeam } from './team.mjs';
 import { manageAssistant } from './assistants.mjs';
@@ -84,6 +87,8 @@ export function createService({
   send,
   notify,
   githubFetch,
+  getGitHub,
+  saveGitHub,
   discovery = discover,
 }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
@@ -388,7 +393,7 @@ export function createService({
           registry,
           now: now(),
           team: team ? session : undefined,
-          work,
+          work: work && { session, ...workIdentity(session, now()) },
         });
         // A multi-project read may outlive a session, permission change or project deadline.
         if (permanent) ensure((await auth.current(session.username)) === sub, denied, 403);
@@ -437,7 +442,12 @@ export function createService({
           role,
           project,
           csrf: session.csrf,
-          ...(work && { registryVersion: registry.version, ...workIdentity(session, timestamp) }),
+          ...(work && {
+            registryVersion: registry.version,
+            collaborators: collaborators(registry),
+            github: githubSummary(registry, session),
+            ...workIdentity(session, timestamp),
+          }),
           now: timestamp,
           expires: Math.min(still.ttl, permanent ? Infinity : latest.ttl) * 1000,
           projects,
@@ -449,6 +459,9 @@ export function createService({
         '/api/invite',
         '/api/configure',
         '/api/work-repo',
+        '/api/work-collaborator',
+        '/api/assignment-mail',
+        '/api/github-settings',
         '/api/clients',
         '/api/discover',
         '/api/password',
@@ -463,6 +476,29 @@ export function createService({
           at: new Date().toISOString(),
           ttl: now() + 30 * 86400,
         };
+        if (['/api/assignment-mail', '/api/work-collaborator', '/api/github-settings'].includes(path)) {
+          ensure(testing && manager && !session.invitation && !portal && !session.connector, denied, 403);
+          const management = {
+            store,
+            session,
+            grant,
+            registry,
+            window,
+            pk,
+            who,
+            member,
+            site,
+            notify,
+            source,
+            auth,
+            audit,
+            input,
+          };
+          if (path === '/api/assignment-mail') return json(await assignmentMail(management, input));
+          if (path === '/api/github-settings')
+            return json(await manageGitHub({ ...management, origin, getGitHub, saveGitHub, githubFetch }));
+          return json(await configureCollaborator(management));
+        }
         if (path === '/api/portal-invite') {
           ensure(enabled, denied, 403);
           return json(
@@ -658,9 +694,25 @@ export function createService({
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
-      if (path === '/api/work-save' || path === '/api/work-sync') {
-        ensure(testing && manager && !session.invitation && !portal, denied, 403);
-        return json(await changeWork(ctx, current, input, path === '/api/work-sync', githubFetch));
+      if (['/api/work-save', '/api/work-sync', '/api/work-ack'].includes(path)) {
+        ensure(testing && manager && !session.invitation && !portal && !session.connector, denied, 403);
+        if (path === '/api/work-ack')
+          return json(await acknowledge(ctx, current, input, workIdentity(session, now()).me));
+        const previous = current.work?.[input.id]?.assignmentId;
+        const response = await changeWork(
+          { ...ctx, getGitHub },
+          current,
+          input,
+          path === '/api/work-sync',
+          githubFetch,
+        );
+        const assignmentId = current.work?.[input.id]?.assignmentId;
+        if (assignmentId && assignmentId !== previous)
+          await notifyAssignment(
+            { ...ctx, assignmentId },
+            current.tickets.find((t) => t.id === input.id),
+          ).catch(() => {});
+        return json(response);
       }
       if (path === '/api/team-read') {
         ensure(testing && manager && !portal, denied, 403);
@@ -740,7 +792,7 @@ export function createService({
           const aliases = new Map(roster?.clients.map((c) => [hash(pk + '#' + c.sub), c.alias]));
           for (const t of tickets) {
             const plan = current.work?.[t.id];
-            if (plan) {
+            if (plan && (plan.priority || plan.due || plan.issue || plan.pr)) {
               t.plan = {
                 due: plan.due,
                 priority: plan.priority,
@@ -891,6 +943,14 @@ export function createService({
         delete current.after[result.id];
       current.tickets = board.list(true).map((t) => (t.page === 'intake' ? { ...t, width: null } : t));
       current.lastTicket = board.lastTicket;
+      let assignmentId;
+      if (testing && registry && path === '/api/update' && ticket) {
+        const next = current.tickets.find((t) => t.id === ticket.id);
+        if (next.assignee !== ticket.assignee) {
+          const plan = ((current.work ??= {})[ticket.id] ??= { workVersion: 0 });
+          assignmentId = recordAssignment(registry, ticket.assignee, next, plan);
+        }
+      }
       if (stage === 'testing') {
         if (!existing) current.ttl = now() + windowSeconds;
         ensure(current.ttl > now(), expired, 410);
@@ -920,6 +980,11 @@ export function createService({
             }
           : undefined,
       );
+      if (assignmentId)
+        await notifyAssignment(
+          { ...ctx, assignmentId },
+          current.tickets.find((t) => t.id === result.id),
+        ).catch(() => {});
       // An SES outage cannot roll back a ticket or turn a committed write into a retry.
       if (followup && registry.invitations === true && notify && !importing && !changingRound) {
         await deliver(ctx, {
