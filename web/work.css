@@ -816,3 +816,71 @@
 .work-github-row button {
   justify-self: start;
 }
+.work-stage {
+  font-size: 13px;
+  font-weight: 650;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #edf2f3;
+  color: #375a62;
+}
+.work-stage.development {
+  background: #e6f1fb;
+  color: #265783;
+}
+.work-stage.review {
+  background: #f1ebfc;
+  color: #6d3a9b;
+}
+.work-stage.validation {
+  background: #dcf6e9;
+  color: #07604a;
+}
+.work-stage.attention,
+.work-recovery {
+  background: #fff2df;
+  color: #804812;
+}
+.work-destination,
+.work-recovery,
+.work-issue-preview {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.work-destination {
+  background: #eef6f3;
+  gap: 1px;
+}
+.work-issue-preview {
+  border: 1px solid var(--edge);
+  white-space: pre-wrap;
+}
+.work-issue-preview strong {
+  font-size: 19px;
+  line-height: 1.25;
+}
+.work-dialog textarea {
+  font-size: 16px;
+  resize: vertical;
+}
+.work-dialog .work-consent {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  color: var(--ink);
+  min-height: 44px;
+  cursor: pointer;
+}
+.work-consent input {
+  grid-area: 1/1;
+  height: 22px;
+  width: 22px;
+  min-height: 0;
+  accent-color: var(--green);
+  margin: 0;
+  cursor: pointer;
+}

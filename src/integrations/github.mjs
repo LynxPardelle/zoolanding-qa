@@ -104,7 +104,7 @@ export async function githubRequest(endpoint, fetchImpl, { token, body, deadline
     await response.body?.cancel();
     throw new Refusal(429, limited);
   }
-  return payload(response, endpoint, body ? 201 : 200);
+  return payload(response, endpoint, body && endpoint !== 'https://api.github.com/graphql' ? 201 : 200);
 }
 
 export async function githubState(url, kind, repos, fetchImpl = fetch, installation) {

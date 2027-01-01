@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { REGISTRY, compiled } from '../src/landings.mjs';
 import { githubTransaction, runGithub, scheduledGithub } from '../src/github-sync.mjs';
+import { githubWebhook } from '../src/github-settings.mjs';
 
 const exposed = 'Example/Public';
 const selected = 'Team/Private';
@@ -26,6 +27,24 @@ const config = {
   }),
 };
 const blank = { checked: 0, updated: 0, failed: 0, skipped: 0 };
+const repoInfo = { nameWithOwner: selected };
+const pull = (number, extra = {}) => ({
+  number,
+  url: url(selected, number, 'pr'),
+  state: 'OPEN',
+  isDraft: false,
+  isCrossRepository: false,
+  baseRepository: repoInfo,
+  headRepository: repoInfo,
+  ...extra,
+});
+const issue = (number, nodes = []) => ({
+  number,
+  url: url(selected, number),
+  state: 'OPEN',
+  repository: repoInfo,
+  closedByPullRequestsReferences: { totalCount: nodes.length, nodes },
+});
 
 function fixture() {
   const registry = {
@@ -123,6 +142,18 @@ function fixture() {
         },
         { status: 201 },
       );
+    if (path === '/graphql') {
+      const { query, variables } = JSON.parse(options.body);
+      assert.equal(options.method, 'POST');
+      assert.equal(credentials === 'Bearer ' + install, true);
+      assert.deepEqual(Object.keys(variables).sort(), ['name', 'number', 'owner']);
+      assert.equal(variables.owner + '/' + variables.name, selected);
+      assert.match(query, /^query Qa(Issue|Pull)/);
+      assert.doesNotMatch(query, /title|body|private request/i);
+      return app.graph
+        ? app.graph(variables.number, query)
+        : Response.json({ data: { repository: { ...repoInfo, issue: issue(variables.number) } } });
+    }
     const [, , owner, name, type, n] = path.split('/');
     const repo = owner + '/' + name;
     const number = Number(n),
@@ -149,6 +180,183 @@ function fixture() {
   };
   return { add, registry, reads, writes, slots, calls, deps, app };
 }
+
+test('one authenticated Issue query discovers a unique closing PR and only advances the planning version', async () => {
+  const f = fixture();
+  f.registry.github.installed = [selected];
+  const { board } = f.add('team', [plan(selected, 8), plan(selected, 8, { prAuto: false })], [selected]);
+  const original = structuredClone(board.tickets);
+  f.app.graph = (n) =>
+    Response.json({
+      data: {
+        repository: {
+          ...repoInfo,
+          issue: issue(n, [pull(12, { isDraft: true })]),
+        },
+      },
+    });
+  assert.deepEqual(await runGithub(f.deps), { ...blank, checked: 1, updated: 1 });
+  assert.deepEqual(board.tickets, original);
+  const first = board.work['QA-001'];
+  assert.equal(first.pr, url(selected, 12, 'pr'));
+  assert.equal(first.prState, 'draft');
+  assert.equal(first.prAuto, true);
+  assert.equal(first.issueState, 'open');
+  assert.equal(first.workVersion, 6);
+  assert.equal(board.work['QA-002'].pr, '');
+  assert.equal(board.work['QA-002'].workVersion, 5);
+  assert.equal(board.work['QA-002'].issueState, 'open');
+  assert.ok(Date.parse(first.checkedAt));
+  assert.deepEqual(await runGithub(f.deps), blank);
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls.at(-1).path, '/graphql');
+  assert.ok(f.calls.at(-1).installation);
+});
+
+test('signed pull delivery finds waiting Issues across projects with one re-read and ignores untrusted fields', async () => {
+  const f = fixture();
+  f.registry.github = { automatic: true, installed: [selected], keyVersion: 'version' };
+  const recent = { checkedAt: new Date().toISOString(), issueState: 'open' };
+  const { board } = f.add(
+    'one',
+    [
+      plan(selected, 8, recent),
+      plan(selected, 9, recent),
+      plan(selected, 8, { ...recent, pr: url(selected, 11, 'pr') }),
+      plan(selected, 8, { ...recent, prAuto: false }),
+      plan(selected, 8, { ...recent, issuePending: { repo: selected, at: Date.now() } }),
+    ],
+    [selected],
+  );
+  const other = f.add('two', [plan(selected, 8, recent)], [selected]);
+  const before = structuredClone(board);
+  const secret = randomBytes(32);
+  f.deps.getGitHub = async () => ({ ...config, webhookSecret: secret });
+  const replay = new Set();
+  f.deps.store.put = async ({ pk }) => {
+    if (replay.has(pk)) throw Object.assign(Error(), { name: 'ConditionalCheckFailedException' });
+    replay.add(pk);
+  };
+  const pr = pull(14, { state: 'MERGED' });
+  f.app.graph = (number) => {
+    assert.equal(number, 14);
+    return Response.json({
+      data: {
+        repository: {
+          ...repoInfo,
+          pullRequest: {
+            ...pr,
+            closingIssuesReferences: {
+              nodes: [{ ...issue(8, [pr]), state: 'CLOSED' }, issue(9, [pr, pull(16)])],
+            },
+          },
+        },
+      },
+    });
+  };
+  const body = JSON.stringify({
+    repository: { full_name: selected },
+    pull_request: { number: 14, state: 'open', body: 'Fixes #9' },
+  });
+  const event = {
+    body,
+    requestContext: { http: { method: 'POST' } },
+    headers: {
+      'x-github-event': 'pull_request',
+      'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(body).digest('hex'),
+    },
+  };
+  const run = (trigger) => runGithub(f.deps, () => 12000, trigger);
+  assert.equal(await githubWebhook(f.deps, { ...event, body: body + ' ' }, run), 403);
+  for (const action of [
+    'assigned',
+    'unassigned',
+    'labeled',
+    'unlabeled',
+    'milestoned',
+    'demilestoned',
+    'review_requested',
+    'review_request_removed',
+  ]) {
+    const body = JSON.stringify({
+      action,
+      repository: { full_name: selected },
+      pull_request: { number: 14 },
+    });
+    const headers = {
+      ...event.headers,
+      'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(body).digest('hex'),
+    };
+    assert.equal(await githubWebhook(f.deps, { ...event, body, headers }, run), 204);
+    assert.equal(replay.size, 0);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(await githubWebhook(f.deps, event, run), 204);
+  assert.equal(await githubWebhook(f.deps, event, run), 204);
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.writes.length, 2);
+  assert.deepEqual(board.tickets, before.tickets);
+  const first = board.work['QA-001'];
+  assert.equal(first.pr, url(selected, 14, 'pr'));
+  assert.equal(first.issueState, 'closed');
+  assert.equal(first.prState, 'merged');
+  assert.equal(first.workVersion, 6);
+  assert.deepEqual(other.board.work['QA-001'], first);
+  for (const key of ['QA-002', 'QA-003', 'QA-004', 'QA-005'])
+    assert.deepEqual(board.work[key], before.work[key]);
+});
+
+test('ambiguous, fork, foreign, stale and non-reciprocal PRs cannot attach to another Issue', async () => {
+  for (const candidate of [
+    pull(23, { isCrossRepository: true }),
+    pull(23, { headRepository: { nameWithOwner: exposed } }),
+    pull(23, { baseRepository: { nameWithOwner: exposed } }),
+    pull(23, { url: url(exposed, 23, 'pr') }),
+    pull(23, { state: 'CLOSED' }),
+    pull(24),
+    null,
+  ]) {
+    const f = fixture();
+    f.registry.github.installed = [selected];
+    const { board } = f.add('team', [plan(selected, 9)], [selected]);
+    f.app.graph = () =>
+      Response.json({
+        data: {
+          repository: {
+            ...repoInfo,
+            pullRequest: { ...pull(23), closingIssuesReferences: { nodes: [issue(9, [candidate])] } },
+          },
+        },
+      });
+    const res = await runGithub(f.deps, undefined, { repo: selected, kind: 'pr', number: 23 });
+    assert.equal(res.updated, 0);
+    assert.equal(board.version, 9);
+    assert.deepEqual(board.work['QA-001'], plan(selected, 9));
+    assert.equal(f.calls.filter((c) => c.path === '/graphql').length, 1);
+  }
+});
+
+test('discovery failure retains authenticated Issue status via REST but never trusts partial GraphQL data', async () => {
+  const f = fixture();
+  f.registry.github.installed = [selected];
+  const { board } = f.add('team', [plan(selected, 9)], [selected]);
+  f.app.graph = () =>
+    Response.json({
+      errors: [{ message: 'Private' }],
+      data: {
+        repository: {
+          ...repoInfo,
+          issue: issue(9, [pull(27)]),
+        },
+      },
+    });
+  assert.deepEqual(await runGithub(f.deps), { ...blank, checked: 1, updated: 1 });
+  assert.equal(board.work['QA-001'].pr, '');
+  assert.equal(board.work['QA-001'].issueState, 'closed');
+  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls.at(-1).path, '/repos/' + selected + '/issues/9');
+  assert.ok(f.calls.slice(-2).every((c) => c.installation));
+});
 
 test('only exact TEST EventBridge deliveries in the permitted time window are recognized', () => {
   const account = '0'.repeat(12);

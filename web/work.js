@@ -12,6 +12,13 @@ const priorities = { high: 'Alta', medium: 'Media', low: 'Baja' };
 const impacts = { high: 'alto', medium: 'medio', low: 'bajo' };
 const rank = { high: 0, medium: 1, low: 2, '': 3 };
 const progress = { open: 'Abierto', closed: 'Cerrado', draft: 'Borrador', merged: 'Integrado' };
+const stages = {
+  todo: 'Por iniciar',
+  development: 'En desarrollo',
+  review: 'En revisión de código',
+  validation: 'Para validar',
+  attention: 'Requiere atención',
+};
 const clock = new Intl.DateTimeFormat('es-MX', {
   dateStyle: 'medium',
   timeStyle: 'short',
@@ -139,7 +146,9 @@ function sheet(panel, title, subtitle, submitLabel) {
     if (pending) return;
     pending = true;
     message.textContent = '';
-    const controls = [...dialog.querySelectorAll('button, input, select')].filter((c) => !c.disabled);
+    const controls = [...dialog.querySelectorAll('button, input, select, textarea')].filter(
+      (c) => !c.disabled,
+    );
     for (const c of controls) c.disabled = true;
     try {
       if (await fn()) dialog.close();
@@ -158,6 +167,11 @@ function sheet(panel, title, subtitle, submitLabel) {
     dialog.showModal();
   }
   return {
+    dialog,
+    heading,
+    save,
+    cancel,
+    message,
     form,
     body,
     open,
@@ -249,6 +263,8 @@ function gitLinks(t, p) {
     a.setAttribute('aria-label', a.textContent + ' · ' + a.title);
     box.append(a);
   }
+  if (t.issuePending) box.append(el('span', 'Revisar publicación', 'work-late'));
+  if (t.prAuto && t.pr) box.append(el('span', 'PR detectado', 'op-muted'));
   if (!box.childElementCount) box.append(el('span', 'Sin enlaces', 'op-muted'));
   return box;
 }
@@ -384,13 +400,138 @@ function directory(panel, people, state, rows, save, show) {
   return roster;
 }
 
-function editTicket(panel, p, t, me, aliases, save, sync, people, automatic) {
-  const { form, body, open, run, error, dirty } = sheet(
+// Deliberately omit the ticket, client context, attachments and internal notes.
+function composeIssue(panel, key, projectTitle, repo, { publishIssue, refresh }) {
+  const { dialog, form, heading, body, save, cancel, message, open, run, error } = sheet(
     panel,
-    'Editar tarea',
-    p.title + ' · ' + t.id,
-    'Guardar cambios',
+    'Crear Issue',
+    projectTitle + ' · ' + key.id,
+    'Vista previa',
   );
+  const title = input('title', 'text', '', 'Ej. Alinear el botón en pantallas pequeñas');
+  Object.assign(title, { required: true, minLength: 8, maxLength: 120 });
+  const description = Object.assign(el('textarea'), {
+    name: 'body',
+    maxLength: 1500,
+    rows: 5,
+    autocomplete: 'off',
+    placeholder: 'Describe el cambio y cómo comprobarlo.',
+  });
+  const draft = group(
+    'work-fields',
+    field('Título del Issue · 8 a 120 caracteres', title),
+    field('Descripción opcional · hasta 1500 caracteres', description),
+    el(
+      'p',
+      'Usa texto sencillo, sin enlaces, menciones, etiquetas HTML, credenciales ni datos de clientes.',
+      'op-muted',
+    ),
+  );
+  const confirm = input('confirm', 'checkbox', 'publish');
+  const consent = field('Revisé el contenido y autorizo su publicación en este repositorio.', confirm);
+  consent.className = 'work-consent';
+  const preview = group('work-issue-preview');
+  const review = group('work-fields', preview, consent);
+  review.hidden = true;
+  body.append(
+    group('work-destination', el('span', 'Repositorio de destino', 'work-key'), el('strong', repo)),
+    el(
+      'p',
+      'El Issue podría ser público. Solo se enviarán el título y la descripción que escribas aquí.',
+      'work-today',
+    ),
+    draft,
+    review,
+  );
+  const dismiss = cancel.onclick;
+  let copy;
+  const back = () => {
+    copy = null;
+    review.hidden = true;
+    draft.hidden = false;
+    confirm.checked = false;
+    message.textContent = '';
+    heading.textContent = 'Crear Issue';
+    save.disabled = false;
+    save.type = 'submit';
+    save.textContent = 'Vista previa';
+    save.onclick = null;
+    cancel.textContent = 'Cancelar';
+    cancel.onclick = dismiss;
+    title.focus();
+  };
+  async function submit() {
+    if (!confirm.checked || !copy || review.hidden) return;
+    const snapshot = copy;
+    await run(async () => {
+      try {
+        return await publishIssue({ ...key, repo, ...snapshot, confirm: 'publish' });
+      } catch (e) {
+        if (e.status === 400 || e.status === 422) {
+          back();
+          throw e;
+        }
+        // Never offer a blind retry if the upstream write might have succeeded.
+        copy = null;
+        consent.hidden = true;
+        save.hidden = true;
+        cancel.textContent = 'Volver al tablero';
+        cancel.onclick = dismiss;
+        if (refresh) dialog.addEventListener('close', refresh, { once: true });
+        body.append(
+          link('Revisar Issues en GitHub ↗', 'https://github.com/' + repo + '/issues', 'work-gh-link', true),
+        );
+        error(
+          (e.status ? e.message + ' ' : '') +
+            'Actualiza el tablero antes de reintentar. Si el Issue existe, pega su enlace en la tarea.',
+        );
+      }
+    });
+  }
+  confirm.onchange = () => {
+    save.disabled = !confirm.checked;
+  };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    if (!review.hidden) return;
+    const name = title.value.normalize('NFC').trim(),
+      text = description.value.normalize('NFC').trim();
+    if (name.length < 8 || name.length > 120 || text.length > 1500)
+      return error('Revisa la longitud del título y de la descripción.');
+    if (/[@<>{}]|https?:|www\.|]\s*\(/i.test((name + '\n' + text).normalize('NFKC')))
+      return error('Quita menciones, enlaces y etiquetas HTML antes de continuar.');
+    copy = { title: name, body: text };
+    preview.replaceChildren(el('strong', name));
+    if (text) preview.append(el('p', text));
+    draft.hidden = true;
+    review.hidden = false;
+    message.textContent = '';
+    heading.textContent = 'Vista previa del Issue';
+    cancel.textContent = 'Editar texto';
+    cancel.onclick = back;
+    save.textContent = 'Publicar en GitHub';
+    save.type = 'button';
+    save.disabled = true;
+    save.onclick = submit;
+    heading.tabIndex = -1;
+    heading.focus();
+    dialog.scrollTop = 0;
+  };
+  open();
+}
+
+function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
+  const { github, publishIssue, resetIssue } = issues;
+  const {
+    dialog,
+    form,
+    body,
+    open,
+    run,
+    error,
+    dirty,
+    save: saveChanges,
+  } = sheet(panel, 'Editar tarea', p.title + ' · ' + t.id, 'Guardar cambios');
   body.append(
     group(
       'work-info',
@@ -472,35 +613,97 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, automatic) {
     );
   } else {
     const repos = p.repos.filter(validRepo);
+    const admin = github?.canRegister;
+    const installed = (name) => github?.connected && github.installed?.includes(name);
+    const writable = (name) => installed(name) && github.writable?.includes(name);
+    const canCreate =
+      admin &&
+      publishIssue &&
+      p.enabled &&
+      !t.issue &&
+      !t.issuePending &&
+      !['awaiting', 'done'].includes(t.status);
+    const savedIssue = address(t.issue, 'issues', repos);
+    const pendingRepo =
+      t.issuePending && repos.find((r) => r.toLowerCase() === t.issuePendingRepo?.toLowerCase());
     const picker = select(
       'repo',
       repos.map((r) => [r, r]),
+      pendingRepo || savedIssue?.[1] || (canCreate && repos.find(writable)) || repos[0],
     );
+    picker.disabled = !!pendingRepo;
     const actions = group('work-draft');
+    const hint = el('p', '', 'op-muted');
     const show = () => {
       if (!repos.includes(picker.value)) return;
-      const url = 'https://github.com/' + picker.value;
-      actions.replaceChildren(
-        link(
-          'Preparar Issue ↗',
-          url + '/issues/new?title=' + encodeURIComponent('Cambio ' + t.id),
-          'work-gh-link',
-          true,
-        ),
-        link('Preparar PR ↗', url + '/compare', 'work-gh-link', true),
-      );
+      const repo = picker.value;
+      const url = 'https://github.com/' + repo;
+      actions.replaceChildren();
+      hint.textContent = '';
+      if (canCreate && writable(repo)) {
+        actions.append(
+          button(
+            'Crear Issue',
+            () => {
+              if (dirty()) return error('Guarda los cambios antes de crear el Issue.');
+              dialog.close();
+              dialog.remove();
+              composeIssue(panel, key, p.title, repo, issues);
+            },
+            'secondary',
+          ),
+        );
+        hint.textContent = 'Podrás revisar el texto antes de publicarlo en GitHub.';
+      } else if (t.issuePending) {
+        actions.append(link('Revisar Issues ↗', url + '/issues', 'work-gh-link', true));
+      } else if (!t.issue) {
+        actions.append(
+          link(
+            'Preparar Issue ↗',
+            url + '/issues/new?title=' + encodeURIComponent('Cambio ' + t.id),
+            'work-gh-link',
+            true,
+          ),
+        );
+        hint.textContent = canCreate
+          ? 'Para publicar aquí, habilita la escritura de Issues y verifica el repositorio en «GitHub App».'
+          : 'El formulario de GitHub incluye solo el folio. Evita datos del cliente y pega aquí el enlace final.';
+      }
+      actions.append(link('Preparar PR ↗', url + '/compare', 'work-gh-link', true));
+      hint.hidden = !hint.textContent;
     };
     picker.onchange = show;
     show();
-    body.append(
-      field('Repositorio para preparar en GitHub', picker),
-      actions,
-      el(
-        'p',
-        'El Issue lleva solo el folio. Evita datos del cliente. Revisa la visibilidad y confirma en GitHub. Pega aquí los enlaces.',
-        'op-muted',
-      ),
-    );
+    body.append(field('Repositorio de GitHub', picker), actions, hint);
+    if (t.issuePending) {
+      const recovery = group(
+        'work-recovery',
+        el('strong', 'Publicación sin confirmar'),
+        el(
+          'p',
+          admin && p.enabled
+            ? 'Espera 30 segundos y revisa los Issues abiertos y cerrados en GitHub. Si lo encuentras, pega el enlace y guarda los cambios. Desbloquea la creación solo si no existe.'
+            : 'Pide a un administrador que revise en GitHub si ya existe el Issue antes de continuar.',
+        ),
+      );
+      if (admin && p.enabled && resetIssue)
+        recovery.append(
+          button(
+            'Desbloquear creación',
+            () => {
+              if (dirty()) return error('Guarda los cambios antes de desbloquear la creación.');
+              if (
+                window.confirm(
+                  '¿Ya revisaste GitHub y confirmaste que el Issue no existe? Solo se habilitará otro intento.',
+                )
+              )
+                run(() => resetIssue({ ...key, confirm: 'checked' }));
+            },
+            'secondary',
+          ),
+        );
+      body.append(recovery);
+    }
     for (const [label, node] of [
       ['Issue', issue],
       ['Pull Request', pr],
@@ -517,7 +720,26 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, automatic) {
       remove.setAttribute('aria-label', 'Quitar ' + label);
       body.append(group('work-url', field(label, node), remove));
     }
-    if (t.issue || t.pr) {
+    if (t.issuePending && (!admin || !p.enabled)) {
+      for (const control of body.querySelectorAll('input, select, button')) control.disabled = true;
+      saveChanges.disabled = true;
+    }
+    if (savedIssue && installed(savedIssue[1])) {
+      let note;
+      if (t.prSuppressed)
+        note =
+          'La detección está desactivada para este Issue. Pega el enlace del PR para volver a vincularlo.';
+      else if (t.pr) note = 'Si quitas este PR, se desactivará su detección para el Issue actual.';
+      else
+        note =
+          'Vincula el Issue en GitHub o incluye «Closes #' +
+          savedIssue[3] +
+          '» en la descripción de un PR hacia la rama predeterminada. Se detecta un único PR del mismo repositorio.';
+      body.append(el('p', note, 'op-muted'));
+    }
+    if (!t.issuePending && (t.issue || t.pr)) {
+      if (stages[t.developmentState])
+        body.append(el('strong', 'Avance técnico · ' + stages[t.developmentState]));
       const check = button(
         'Consultar estado en GitHub',
         () => {
@@ -537,8 +759,8 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, automatic) {
         ),
         el(
           'p',
-          (automatic ? 'Sincronización automática activa. ' : '') +
-            'La consulta envía a GitHub el repositorio y el número de cada enlace guardado.',
+          (github?.automatic ? 'Sincronización automática activa. ' : '') +
+            'Cerrar el Issue o integrar el PR no aprueba el reporte de QA.',
           'op-muted',
         ),
         check,
@@ -565,6 +787,15 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, automatic) {
       return error(
         'Pega el enlace completo del Issue o Pull Request de uno de los repositorios registrados. Quita los parámetros y fragmentos.',
       );
+    if (t.prAuto && fields.issue !== t.issue && fields.pr === t.pr)
+      return error('Quita el PR detectado antes de cambiar el Issue.');
+    if (
+      t.issuePending &&
+      (!fields.issue ||
+        (t.issuePendingRepo &&
+          address(fields.issue, 'issues', p.repos)?.[1].toLowerCase() !== t.issuePendingRepo.toLowerCase()))
+    )
+      return error('Pega el enlace del Issue de la publicación pendiente antes de guardar.');
     run(() => save({ ...key, ...fields }));
   };
   open();
@@ -613,6 +844,8 @@ function workRow({ p, t }, edit, state, person, mark) {
     }
   } else due.append(el('span', 'Sin fecha', 'op-muted'));
   const git = group('work-cell work-git', el('span', 'GitHub', 'work-key'), gitLinks(t, p));
+  if (stages[t.developmentState])
+    git.append(el('span', stages[t.developmentState], 'work-stage ' + t.developmentState));
   const open = button('Editar', edit, 'secondary work-edit');
   open.setAttribute('aria-label', 'Editar ' + scope);
   row.append(identity, assigned, due, urgency, git, open);
@@ -651,6 +884,9 @@ export function mountWork({
   save,
   configure,
   sync,
+  publishIssue,
+  resetIssue,
+  refreshIssues,
   collaborator,
   acknowledge,
   assignmentMail,
@@ -715,6 +951,9 @@ export function mountWork({
     recent,
   };
   const git = {
+    ...Object.fromEntries(Object.keys(stages).map((key) => [key, (t) => t.developmentState === key])),
+    pending: (t) => !!t.issuePending,
+    detected: (t) => !!t.prAuto && !!t.pr,
     none: (t) => !t.issue && !t.pr,
     issue: (t) => !!t.issue,
     pr: (t) => !!t.pr,
@@ -723,13 +962,15 @@ export function mountWork({
     unchecked: (t) => (t.issue || t.pr) && !t.checkedAt,
   };
   const path = location.pathname + location.search;
-  function commit(action, label) {
+  function commit(action, label, linkIssue = false) {
     return async (data) => {
       f.feedback = label;
+      if (linkIssue) f.newIssue = { project: data.project, id: data.id };
       try {
         return await action(data);
       } finally {
         delete f.feedback;
+        delete f.newIssue;
       }
     };
   }
@@ -799,6 +1040,11 @@ export function mountWork({
   if (f.feedback) {
     const hint = el('p', f.feedback, 'work-saved');
     hint.setAttribute('role', 'status');
+    if (f.newIssue) {
+      const saved = rows.find(({ p, t }) => p.id === f.newIssue.project && t.id === f.newIssue.id);
+      if (saved && address(saved.t.issue, 'issues', saved.p.repos))
+        hint.append(' · ', link('Ver Issue ↗', saved.t.issue, 'work-gh-link', true));
+    }
     panel.append(hint);
   }
   if (missing) {
@@ -914,6 +1160,9 @@ export function mountWork({
       ['unchecked', 'Sin consultar'],
       ['open', 'Issue o PR abierto'],
       ['merged', 'PR integrado'],
+      ['detected', 'PR detectado'],
+      ['pending', 'Revisar publicación'],
+      ...Object.entries(stages),
     ]),
   );
   filter(
@@ -967,7 +1216,12 @@ export function mountWork({
       commit(save, t.id + ' · Cambios guardados'),
       commit(sync, t.id + ' · Estado de GitHub actualizado'),
       people,
-      state.github?.automatic,
+      {
+        github: state.github,
+        publishIssue: publishIssue && commit(publishIssue, t.id + ' · Issue publicado y vinculado', true),
+        resetIssue: resetIssue && commit(resetIssue, t.id + ' · Creación desbloqueada'),
+        refresh: refreshIssues,
+      },
     );
   }
   function paint() {

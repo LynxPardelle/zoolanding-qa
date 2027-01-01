@@ -1,6 +1,7 @@
 import { acknowledge, collaborators, configureCollaborator, recordAssignment } from './directory.mjs';
 import { assignmentMail, notifyAssignment } from './assignment-mail.mjs';
 import { manageGitHub, githubSummary } from './github-settings.mjs';
+import { issueAction } from './github-issues.mjs';
 import { boardCapacity, changeWork, configureRepos, fitWorkResponse, workIdentity } from './work.mjs';
 import { markTeam } from './team.mjs';
 import { manageAssistant } from './assistants.mjs';
@@ -694,8 +695,27 @@ export function createService({
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
-      if (['/api/work-save', '/api/work-sync', '/api/work-ack'].includes(path)) {
+      if (
+        [
+          '/api/work-save',
+          '/api/work-sync',
+          '/api/work-ack',
+          '/api/work-issue',
+          '/api/work-issue-reset',
+        ].includes(path)
+      ) {
         ensure(testing && manager && !session.invitation && !portal && !session.connector, denied, 403);
+        if (path === '/api/work-issue' || path === '/api/work-issue-reset') {
+          ensure(permanent && site.enabled, denied, 403);
+          return json(
+            await issueAction(
+              { ...ctx, getGitHub, githubFetch },
+              current,
+              input,
+              path === '/api/work-issue-reset',
+            ),
+          );
+        }
         if (path === '/api/work-ack')
           return json(await acknowledge(ctx, current, input, workIdentity(session, now()).me));
         const previous = current.work?.[input.id]?.assignmentId;

@@ -3030,3 +3030,174 @@ test('board updates create new assignment notices only when the assignee changes
   assert.equal((await change(f.alias, 'verify')).assignmentUnread, true);
   assert.equal(f.messages.length, 2);
 });
+
+// The only public write path is a direct, explicit permanent-manager submission.
+test('Issue publication rejects temporary sessions and cross-origin writes before any GitHub access', async () => {
+  const f = await administration(undefined, undefined, () => assert.fail());
+  const client = await f.login('one');
+  await f.post(client);
+  for (const route of ['work-issue', 'work-issue-reset']) {
+    for (const user of [f.manager, client, await f.login('ops')])
+      await f.call(route, user, workKey, { code: 403 });
+    await f.call(route, f.manager, workKey, { headers: { 'x-qa-csrf': 'wrong' }, code: 403 });
+    await f.call(route, f.manager, workKey, { headers: { origin: landingOrigin }, code: 403 });
+  }
+});
+test('a permanent manager publishes the preview exactly once, recovers uncertain creates and never sends QA text', async (t) => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+    format: 'pem',
+    type: 'pkcs1',
+  });
+  const f = await administration();
+  const user = await f.login('one');
+  await f.post(user);
+  await workRepos(f);
+  const username = 'qa-preview',
+    sub = randomUUID(),
+    password = randomUUID(),
+    repo = 'Team/Repo';
+  const registry = await f.store.get(REGISTRY);
+  const gh = {
+    slug: 'qa-example',
+    keyVersion: randomUUID(),
+    installed: [repo],
+    writable: [repo],
+    automatic: true,
+  };
+  await f.store.put({ ...registry, github: gh });
+  await f.store.put({
+    pk: rootPk,
+    sk: 'MEMBER#' + sub,
+    role: 'operator',
+    active: true,
+    manageLandings: true,
+    permanent: true,
+    username,
+    grantVersion: randomUUID(),
+  });
+  const auth = {
+    current: async (name) => (name === username ? sub : undefined),
+    login: async (name, p) => (name === username && p === password ? sub : undefined),
+  };
+  let posts = 0,
+    grants = 0,
+    fail = false;
+  const issue = 'https://github.com/Team/Repo/issues/84',
+    base = 'https://api.github.com/repos/Team/Repo';
+  const token = randomUUID();
+  const draft = { title: 'Ajustar el botón principal', body: 'Alinear con el título.' };
+  const permissions = { issues: 'write', metadata: 'read' };
+  const githubFetch = async (endpoint, opts) => {
+    if (endpoint === base + '/installation')
+      return Response.json({
+        id: 19,
+        app_id: 27,
+        account: { login: 'Team' },
+        permissions: { ...permissions, pull_requests: 'read' },
+        suspended_at: null,
+      });
+    if (endpoint === 'https://api.github.com/app/installations/19/access_tokens') {
+      grants++;
+      assert.deepEqual(JSON.parse(opts.body), { repositories: ['Repo'], permissions: { issues: 'write' } });
+      return Response.json(
+        {
+          token,
+          permissions,
+          expires_at: new Date(Date.now() + 300000).toISOString(),
+          repositories: [{ full_name: repo }],
+        },
+        { status: 201 },
+      );
+    }
+    assert.equal(endpoint, base + '/issues');
+    assert.equal(opts.method, 'POST');
+    assert.equal(opts.headers.authorization, 'Bearer ' + token);
+    assert.deepEqual(JSON.parse(opts.body), draft);
+    posts++;
+    if (fail) throw Error('synthetic outage');
+    return Response.json(
+      { number: 84, state: 'open', url: base + '/issues/84', html_url: issue, repository_url: base },
+      { status: 201 },
+    );
+  };
+  const api = createService({
+    store: f.store,
+    auth,
+    origin,
+    stage: 'testing',
+    githubFetch,
+    getGitHub: async () => ({ appId: '27', privateKey }),
+  });
+  const headers = { origin, 'content-type': 'application/json' };
+  const login = await api({
+    method: 'POST',
+    path: '/api/administrator',
+    headers,
+    raw: JSON.stringify({ project, username, password }),
+  });
+  assert.equal(login.statusCode, 200);
+  const cookies = [login.cookies[0].split(';')[0]];
+  headers['x-qa-csrf'] = JSON.parse(login.body).csrf;
+  const request = (action, input) =>
+    api({
+      method: 'POST',
+      path: '/api/' + action,
+      headers,
+      cookies,
+      raw: JSON.stringify({ project, ...input }),
+    });
+  const send = (overrides = {}) =>
+    request('work-issue', { ...workKey, repo, confirm: 'publish', ...draft, ...overrides });
+  const before = await f.list(user);
+  for (const patch of [
+    { confirm: 'no' },
+    { repo: 'Other/Repo' },
+    { title: 'abc' },
+    { body: '@account' },
+    { body: 'https://example.test/path' },
+    { body: '<a>' },
+    { body: 'mail@example.test' },
+    { body: 'token: text' },
+    { note: 'private' },
+    { workVersion: 5 },
+    { revision: 4 },
+  ]) {
+    const response = await send(patch);
+    assert.ok(
+      [400, 403, 409].includes(response.statusCode),
+      JSON.stringify([Object.keys(patch), response.statusCode, response.body]),
+    );
+  }
+  assert.equal(grants, 0);
+  let at = Date.now();
+  t.mock.method(Date, 'now', () => at);
+  fail = true;
+  const ambiguous = await send();
+  assert.equal(ambiguous.statusCode, 409);
+  assert.ok(!ambiguous.body.includes('outage'));
+  assert.equal(posts, 1);
+  const waiting = await workItem(f);
+  assert.equal(waiting.issuePending, true);
+  assert.equal(waiting.issuePendingRepo, repo);
+  assert.equal((await send({ workVersion: 1 })).statusCode, 409);
+  const reset = () => request('work-issue-reset', { ...workKey, workVersion: 1, confirm: 'checked' });
+  assert.equal((await reset()).statusCode, 409);
+  at += 31000;
+  assert.equal((await reset()).statusCode, 200);
+  fail = false;
+  const create = () => send({ workVersion: 2 });
+  const responses = await Promise.all([create(), create()]);
+  assert.deepEqual(responses.map((r) => r.statusCode).sort(), [200, 409]);
+  assert.deepEqual(JSON.parse(responses.find((r) => r.statusCode === 200).body), { ok: true, issue });
+  assert.equal((await create()).statusCode, 409);
+  assert.equal(posts, 2);
+  const result = await workItem(f);
+  assert.equal(result.issue, issue);
+  assert.equal(result.issueState, 'open');
+  assert.equal(result.developmentState, 'todo');
+  assert.equal(result.workVersion, 4);
+  assert.equal(result.issuePending, undefined);
+  assert.deepEqual(await f.list(user), before);
+  assert.ok(!JSON.stringify(f.events).includes(draft.title));
+});
