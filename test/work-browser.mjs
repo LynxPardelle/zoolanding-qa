@@ -21,6 +21,7 @@ const ticket = (n, extra = {}) => ({
   due: '',
   revision: 3,
   workVersion: 0,
+  waiting: false,
   issue: '',
   pr: '',
   issueState: '',
@@ -164,6 +165,15 @@ async function exercise(width) {
           },
         });
       }
+      if (file === 'api/app-releases') {
+        assert.equal(request.method(), 'GET');
+        return route.fulfill({
+          json: {
+            registryVersion: version,
+            releases: [{ project: 'taller', state: 'matched', checkedAt: new Date().toISOString() }],
+          },
+        });
+      }
       if (file === 'api/work') {
         assert.equal(request.method(), 'GET');
         assert.equal(url.search, '?project=taller');
@@ -178,6 +188,7 @@ async function exercise(width) {
             me,
             today: '2026-07-15',
             registryVersion: version,
+            appReleases: true,
             collaborators,
             github,
             projects,
@@ -282,7 +293,48 @@ async function exercise(width) {
     assert.match(await row('estudio', 'QA-001').innerText(), /Inicio · Contactar/);
     assert.match(await page.innerText('.work-connection'), /Sincronización automática activa/);
     await shot('pendientes');
+    await tab('implement').click();
+    assert.equal(await rows.count(), 2);
+    assert.equal(await tab('implement').locator('b').innerText(), '2');
+    assert.equal(await rows.first().getAttribute('data-id'), 'QA-001');
+    assert.equal(await row('estudio', 'QA-001').count(), 0);
+    assert.equal(await page.locator('.work-filters [name=order]').inputValue(), 'priority');
+    await fits();
+    await tab('implement').evaluate((node) => node.scrollIntoView({ block: 'start' }));
+    await shot('bandeja-ia');
+    await page.getByText('Pedir un plan a mi IA').click();
+    const plan = page.locator('.work-plan .work-prompt');
+    assert.match(await plan.innerText(), /qa_list_implementation con {"assignment":"mine"}/);
+    await page.locator('.work-plan select').selectOption('unassigned');
+    assert.match(await plan.innerText(), /qa_list_implementation con {"assignment":"unassigned"}/);
+    assert.doesNotMatch(await plan.innerText(), /Taller|Nota interna|Solicitud privada|QA-00|qa-equipo/);
+    await click('Copiar consulta');
+    assert.deepEqual(await page.evaluate(() => window.copies), [await plan.innerText()]);
+    await page.evaluate(() => {
+      window.copies = [];
+    });
+    await fits();
+    await page.getByText('Pedir un plan a mi IA').click();
+    await row('taller', 'QA-001').locator('.work-implementation button').click();
+    await field('goal').fill('Ajustar el menú en móvil.');
+    await field('criteria').fill('Se puede cerrar el menú con el teclado.');
+    await click('Vista previa');
+    const briefPlan = await sheet.locator('.work-brief').innerText();
+    assert.match(
+      briefPlan,
+      /qa_get_work_context con {"project":"taller","id":"QA-001","revision":3,"workVersion":0}/,
+    );
+    assert.match(briefPlan, /PR #39 en repositorio 1/);
+    assert.match(briefPlan, /una prueba para cada criterio/);
+    assert.doesNotMatch(briefPlan, /Solicitud privada|Nota interna|@|github\.com|qa-equipo/);
+    await click('Editar texto');
+    await field('goal').fill('');
+    await field('criteria').fill('');
+    await click('Cancelar');
+    assert.equal(writes.length, 0);
     await tab('mine').click();
+    await page.getByText('Aplicaciones en TEST · 1 de 1 versiones verificadas', { exact: true }).waitFor();
+    assert.equal(await page.locator('.work-filters [name=order]').inputValue(), 'due');
     assert.equal(await rows.count(), 2);
     await tab('late').click();
     assert.equal(await rows.count(), 1);
@@ -774,7 +826,7 @@ async function exercise(width) {
     assert.ok(await copyTask.isDisabled());
     assert.match(
       await brief.innerText(),
-      /Consulta qa_get_work_context con \{"project":"estudio","id":"QA-001"\}/,
+      /Consulta qa_get_work_context con \{"project":"estudio","id":"QA-001","revision":3,"workVersion":3\}/,
     );
     assert.match(await brief.innerText(), /revisión 3/);
     assert.match(await brief.innerText(), /Issue #21 en repositorio 2/);
@@ -870,6 +922,20 @@ async function exercise(width) {
     await fits();
     await click('Cancelar');
     await click('Limpiar filtros');
+    projects = [target];
+    target.tickets = [
+      ticket(1, { waiting: true }),
+      ticket(2, { status: 'awaiting' }),
+      ticket(3, { issuePending: true }),
+      ticket(4, { pr, prState: 'open' }),
+      ticket(5, { pr, prState: 'merged' }),
+      ticket(6, { status: 'blocked' }),
+    ];
+    await click('Actualizar');
+    await tab('implement').click();
+    assert.equal(await rows.count(), 0);
+    assert.match(await page.innerText('.op-empty'), /Sin tareas listas/);
+    await tab('pending').click();
     target.tickets = [task];
     Object.assign(task, { pr: '', prState: '', prAuto: false, prSuppressed: true, developmentState: 'todo' });
     await click('Actualizar');

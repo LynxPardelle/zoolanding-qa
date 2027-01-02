@@ -9,7 +9,7 @@ const supported = [modern, ...legacy];
 const serverInfo = { name: 'zooberiah-qa', version: '1.0.0', title: 'ZooBeriah QA · Equipo' };
 const capabilities = { tools: {} };
 const instructions =
-  'Consulta pendientes por proyecto y folio. Usa qa_get_work_context para el avance técnico. No infieras contenido privado, despliegues ni aprobaciones. El equipo confirma los cambios de estado en el tablero.';
+  'Consulta pendientes por proyecto y folio. Usa qa_list_implementation para priorizar y qa_get_work_context para comprobar la revisión y el plan. Pide el objetivo y los criterios al equipo. No infieras contenido privado, despliegues ni aprobaciones. El equipo confirma los cambios de estado en el tablero.';
 const statuses = ['new', 'doing', 'blocked', 'verify', 'awaiting', 'done'];
 const impacts = ['high', 'medium', 'low'];
 const activities = [
@@ -34,6 +34,7 @@ const moves = {
 const project = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,49}$' };
 const id = { type: 'string', pattern: '^QA-[0-9]{3}$' };
 const revision = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
+const workVersion = { ...revision, minimum: 0 };
 const read = { type: 'boolean' };
 const page = {
   offset: {
@@ -68,9 +69,20 @@ const tools = [
   {
     name: 'qa_get_work_context',
     description:
-      'Consulta una tarea por proyecto y folio. Devuelve prioridad, fecha, avance técnico y último despliegue registrado por GitHub si existe. Los repositorios se identifican por su posición en QA. No consulta GitHub en vivo ni ejecuta cambios.',
-    properties: { project, id },
-    requireAll: true,
+      'Consulta una tarea por proyecto y folio. Para validar la vigencia de una tarea, incluye juntos revision y workVersion. Devuelve prioridad, fecha, referencias por posición y despliegue registrado. No consulta GitHub en vivo ni ejecuta cambios.',
+    properties: { project, id, revision, workVersion },
+    required: ['project', 'id'],
+  },
+  {
+    name: 'qa_list_implementation',
+    description:
+      'Bandeja de implementación. Ordena tareas nuevas y en curso por prioridad y fecha. Excluye preguntas pendientes, bloqueos, revisión de código y aprobación. Usa assignment mine para tus tareas. Revalida cada revisión con qa_get_work_context y solicita objetivo y criterios al equipo antes de editar. Si partial es verdadero faltan datos.',
+    properties: {
+      project,
+      assignment: { type: 'string', enum: ['all', 'mine', 'unassigned'] },
+      priority: { type: 'string', enum: [...impacts, 'none'] },
+      ...page,
+    },
   },
   {
     name: 'qa_mark_read',
@@ -89,14 +101,14 @@ const tools = [
   },
 ];
 
-function describe({ name, description, properties, manage, mutation, requireAll }) {
+function describe({ name, description, properties, manage, mutation, required }) {
   return {
     name,
     description,
     inputSchema: {
       type: 'object',
       properties,
-      required: manage || requireAll ? Object.keys(properties) : [],
+      required: required ?? (manage ? Object.keys(properties) : []),
       additionalProperties: false,
     },
     _meta: { securitySchemes: [{ type: 'oauth2', scopes: manage ? ['qa.read', 'qa.manage'] : ['qa.read'] }] },
@@ -118,10 +130,13 @@ const matches = (x, schema) => {
   );
 };
 
-function validArguments({ properties, manage, requireAll }, args) {
+function validArguments({ properties, manage, required, name }, args) {
   return (
     record(args) &&
-    ((!manage && !requireAll) || Object.keys(args).length === Object.keys(properties).length) &&
+    (!manage || Object.keys(args).length === Object.keys(properties).length) &&
+    (!required || required.every((key) => Object.hasOwn(args, key))) &&
+    (name !== 'qa_get_work_context' ||
+      Object.hasOwn(args, 'revision') === Object.hasOwn(args, 'workVersion')) &&
     Object.entries(args).every(
       ([key, value]) => Object.hasOwn(properties, key) && matches(value, properties[key]),
     )
@@ -296,7 +311,7 @@ function nextStep(t, enabled, deployment) {
 }
 
 // Never pass the full dashboard, repository names, URLs or free-form strings to a model.
-function workContext(rows, { project, id }, origin) {
+function workContext(rows, { project, id, revision: expected, workVersion: plan }, origin) {
   const p = rows[0];
   if (
     rows.length !== 1 ||
@@ -310,8 +325,27 @@ function workContext(rows, { project, id }, origin) {
   const matchesId = p.tickets.filter((ticket) => ticket.id === id);
   if (matchesId.length !== 1) return failed(stale);
   const [t] = matchesId;
+  if (expected !== undefined && (t.revision !== expected || t.workVersion !== plan)) return failed(stale);
+  return complete(technical(p, t, origin));
+}
+
+// Keep in sync with the Para implementar view. A previous iteration's merged
+// pull cannot stand in for a new assignment or a client's sign-off.
+function actionable(p, t) {
+  return (
+    p.enabled === true &&
+    ['new', 'doing'].includes(t.status) &&
+    t.waiting === false &&
+    !t.issuePending &&
+    !['open', 'merged'].includes(t.prState)
+  );
+}
+
+function technical(p, t, origin) {
   if (
+    !matches(t.id, id) ||
     !matches(t.revision, revision) ||
+    !matches(t.workVersion, workVersion) ||
     !statuses.includes(t.status) ||
     !['', ...impacts].includes(t.priority) ||
     !(
@@ -330,10 +364,12 @@ function workContext(rows, { project, id }, origin) {
     return { repositorySlot: p.repos.indexOf(repo) + 1, number, state: t[kind + 'State'] || null };
   };
   const deployment = deploymentOf(t.deployment);
-  return complete({
-    project,
-    id,
+  return {
+    project: p.id,
+    id: t.id,
     revision: t.revision,
+    workVersion: t.workVersion,
+    implementationReady: actionable(p, t),
     enabled: p.enabled,
     status: t.status,
     priority: t.priority || null,
@@ -344,7 +380,78 @@ function workContext(rows, { project, id }, origin) {
     checkedAt: t.checkedAt || null,
     deployment,
     nextStep: nextStep(t, p.enabled, deployment),
-    url: origin + '/projects?project=' + project + '#work/' + id,
+    url: origin + '/projects?project=' + p.id + '#work/' + t.id,
+  };
+}
+
+const alias = (value) => value.trim().normalize('NFC').toLowerCase();
+function implementation(
+  rows,
+  { project: scope, assignment = 'all', priority, offset = 0, limit = 12 },
+  origin,
+  me,
+) {
+  if (!Array.isArray(rows) || rows.length > 100 || typeof me !== 'string' || !alias(me)) throw Error();
+  const seen = new Set();
+  const tasks = [];
+  let unavailable = 0;
+  const now = Math.floor(Date.now() / 1000);
+  for (const p of rows) {
+    if (!matches(p?.id, project)) {
+      unavailable++;
+      continue;
+    }
+    if (seen.has(p.id)) throw Error();
+    seen.add(p.id);
+    if (scope && scope !== p.id) continue;
+    if (
+      p.unreadable ||
+      p.deferred ||
+      (p.endsAt != null && (!Number.isSafeInteger(p.endsAt) || p.endsAt <= now))
+    ) {
+      unavailable++;
+      continue;
+    }
+    if (p.enabled !== true) continue;
+    if (
+      !Array.isArray(p.tickets) ||
+      p.tickets.length > 100 ||
+      new Set(p.tickets.map((t) => t.id)).size !== p.tickets.length ||
+      (p.tickets.length && p.endsAt == null)
+    )
+      throw Error();
+    for (const t of p.tickets) {
+      if (!actionable(p, t)) continue;
+      if (!instant(t.updatedAt) || !impacts.includes(t.impact) || typeof t.assignee !== 'string')
+        throw Error();
+      const assigned = alias(t.assignee);
+      const owner = !assigned ? 'unassigned' : assigned === alias(me) ? 'mine' : 'other';
+      if ((assignment !== 'all' && assignment !== owner) || (priority && priority !== (t.priority || 'none')))
+        continue;
+      tasks.push({ p, t, owner });
+    }
+  }
+  if (scope && !seen.has(scope)) return failed(stale);
+  const rank = ['high', 'medium', 'low', ''];
+  tasks.sort(
+    (a, b) =>
+      rank.indexOf(a.t.priority) - rank.indexOf(b.t.priority) ||
+      (a.t.due || 'z').localeCompare(b.t.due || 'z') ||
+      b.t.updatedAt.localeCompare(a.t.updatedAt) ||
+      a.p.id.localeCompare(b.p.id) ||
+      a.t.id.localeCompare(b.t.id),
+  );
+  return complete({
+    tasks: tasks.slice(offset, offset + limit).map(({ p, t, owner }) => ({
+      ...technical(p, t, origin),
+      assignment: owner,
+      impact: t.impact,
+      adjustments: t.adjustments === true,
+    })),
+    total: tasks.length,
+    nextOffset: offset + limit < tasks.length ? offset + limit : null,
+    partial: unavailable > 0,
+    unavailable,
   });
 }
 
@@ -355,13 +462,15 @@ function complete(data) {
   return { isError: false, structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
 }
 const stale = 'El reporte cambió o ya no está disponible. Actualiza los pendientes antes de continuar.';
-async function execute(tool, args, { origin, snapshot, mark, prepare }) {
+async function execute(tool, args, { origin, snapshot, mark, prepare, me }) {
   if (!validArguments(tool, args))
     return failed('Revisa los campos y los valores indicados para esta herramienta.');
   try {
     const url = new URL(origin);
     if (url.origin !== origin || url.protocol !== 'https:') throw Error();
     if (tool.name === 'qa_get_work_context') return workContext(await snapshot(args.project), args, origin);
+    if (tool.name === 'qa_list_implementation')
+      return implementation(await snapshot(args.project, true), args, origin, me);
     const result = projectRows(await snapshot(), origin);
     if (!tool.manage)
       return complete(list(result, args, tool.name === 'qa_list_projects' ? 'projects' : 'tickets'));

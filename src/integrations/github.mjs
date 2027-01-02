@@ -111,7 +111,7 @@ export async function githubState(url, kind, repos, fetchImpl = fetch, installat
   return (await inspectReference(url, kind, repos, fetchImpl, installation)).state;
 }
 
-export async function inspectReference(url, kind, repos, fetchImpl, installation) {
+export async function inspectReference(url, kind, repos, fetchImpl, installation, includeMerge = false) {
   const ref = githubReference(url, kind, repos);
   try {
     const { token, deadline } = installation ?? {};
@@ -143,7 +143,19 @@ export async function inspectReference(url, kind, repos, fetchImpl, installation
       unavailable,
       502,
     );
-    if (data.merged) return { state: 'merged', publicMerge: data.base.repo.private === false };
+    if (data.merged)
+      return {
+        state: 'merged',
+        publicMerge: data.base.repo.private === false,
+        ...(includeMerge &&
+          data.base.repo.private === false && {
+            branch: data.base.ref,
+            mergeSha:
+              typeof data.merge_commit_sha === 'string' && /^[a-f0-9]{40}$/.test(data.merge_commit_sha)
+                ? data.merge_commit_sha
+                : undefined,
+          }),
+      };
     return { state: data.state === 'open' && data.draft ? 'draft' : data.state };
   } catch (error) {
     if (error instanceof Refusal && error.status === 429) throw new Refusal(429, limited);

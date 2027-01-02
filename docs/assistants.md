@@ -22,6 +22,7 @@ Use the public HTTPS origin of the QA testing service with the path `/team-tools
 | --- | --- |
 | `qa_list_projects` | List project aliases, availability, unread and pending counts, and links. |
 | `qa_list_tickets` | Filter tickets across projects by folio, status, activity, read flag or impact. Include the project with each folio. Follow `nextOffset` for more results. Report missing data when `partial` is true. |
+| `qa_list_implementation` | Read the implementation inbox across active projects. Filter by project, assignment to the connected manager, unassigned work or priority. This uses the existing read permission. |
 | `qa_get_work_context` | Read the technical progress of one task using its exact project alias and folio. See [the handoff](#read-a-work-handoff) below. |
 | `qa_mark_read` | With management permission, set a personal read marker for the current revision only. |
 | `qa_prepare_status` | With management permission, generate a review link for work in progress, a blocker or verification. The link has no authority by itself and stores no proposal. |
@@ -30,15 +31,25 @@ Tool results exclude customer text, internal notes, assignment names, images, id
 
 ## Read a work handoff
 
-With `qa.read`, ask the assistant to call `qa_get_work_context` with `{"project":"taller","id":"QA-001"}` using the pair from `qa_list_tickets` in place of these synthetic values. Ask for the next step and the link to **Mi trabajo**. No other arguments are accepted.
+With `qa.read`, ask the assistant to call `qa_get_work_context` with `{"project":"taller","id":"QA-001"}` using the pair from `qa_list_tickets` in place of these synthetic values. Ask for the next step and the link to **Mi trabajo**. For a specific work plan also include both version numbers as described below.
 
-The response includes the QA status and revision, priority, due date, technical state, known Issue and PR numbers, check times and a suggested next step. A reference's `repositorySlot` is its one-based position in the project's current repository list. Verify the destination in QA before using a number. Repository names, external URLs, assignee names and free-form text stay out of the response.
+The response includes the QA status and revision, work version, implementation eligibility, priority, due date, technical state, known Issue and PR numbers, check times and a suggested next step. A reference's `repositorySlot` is its one-based position in the project's current repository list. Verify the destination in QA before using a number. Repository names, external URLs, assignee names and free-form text stay out of the response.
 
 The tool reads a single project's stored metadata. It does not poll GitHub, mark a notification as read or change a task. A merged PR alone does not prove deployment. A null `deployment` means QA has no recorded deployment for this task. When available, `environment`, `state` and `checkedAt` describe what GitHub reported. Check the actual site separately and leave acceptance to the client.
 
+## Prioritize the implementation inbox
+
+In [Mi trabajo](work.md), choose **Para implementar**. The default order is internal priority, earliest due date, most recent activity, project and folio. This view includes new and in-progress tasks from active projects. Pending questions, uncertain Issue publication, open or merged pull requests, blocked work, verification, client review and completed work stay out of the implementation queue. Review them separately in **Pendientes** or **Finalizados**.
+
+**Pedir un plan a mi IA** prepares a read-only query. Choose **Mis tareas**, **Sin asignar** or **Todo el equipo** and review the query before copying. This is an explicit scope across projects, independent of dashboard filters. The query contains no ticket content or assignment alias. The assistant must obtain an authorized objective and acceptance criteria from a person.
+
+- Call `qa_list_implementation` with optional `project`, `assignment` (`mine`, `unassigned` or `all`), `priority` (`high`, `medium`, `low` or `none`), `offset` and `limit`. With no arguments, all eligible tasks are considered. Follow `nextOffset` until null and surface `partial` results. Large dashboard views can defer projects. Use the project filter to focus the assistant on the same project.
+- Each row in `tasks` includes a direct editor link, repository slots, progress and version numbers. Before editing, call `qa_get_work_context` with the exact `project`, `id`, `revision` and `workVersion`. The two version fields must be supplied together. A stale ticket or changed work plan requires a fresh review. Without both versions the original context lookup remains available for status inquiries.
+- Stop if the task is unavailable, `implementationReady` is false, the intended repository changed or the shared objective is unclear. The assistant may propose a plan and tests but the inbox never provides authority to change the board, claim work, open a pull request, message a client or start a deployment.
+
 ## Prepare an implementation task
 
-1. In [Mi trabajo](work.md), open an active new, in-progress or verification task. Save pending edits first. Expand **Instrucciones para IA** and choose **Preparar implementación**. Resolve an uncertain Issue publication before preparing the task.
+1. In **Para implementar**, choose **Preparar tarea** on an eligible row. Alternatively, open the task editor, save any pending edits, expand **Instrucciones para IA** and choose **Preparar implementación**. Resolve an uncertain Issue publication before preparing the task.
 2. Choose the repository for this change. Names are visible only to the operator. The draft refers to each configured repository by its one-based position, including the Issue and PR when available. If references belong to different repositories, confirm the intended working copy separately with the developer.
 3. Write a shareable objective and acceptance criteria in your own words. You can add reproduction steps, repository-relative paths and tests. Never paste the private report, names, contact details, credentials, logs, internal notes or screenshots. Local checks can reject common unsafe patterns but cannot identify every sensitive detail.
 4. Choose **Vista previa**, review the exact instructions and check consent. **Editar texto** clears consent. **Copiar tarea** copies the reviewed text to the clipboard or selects it for manual copying. Paste it only into an authorized coding assistant with access to the intended workspace. Closing the editor discards the local draft. It never submits this text to QA, GitHub or a model.
@@ -50,4 +61,4 @@ The testing handler exposes protected-resource metadata at `/.well-known/oauth-p
 
 The existing testing table stores expiring client registration and grant state. Access, code and refresh references use digests. Never enable payload logging. Read markers share the project retention deadline. Every mark checks the project revision, session, registry, membership and connection where applicable. Revoking or replacing the management grant invalidates prior connector access. There is no new IAM permission, external service credential or background job.
 
-Run `npm test`, `npm run build`, `node test/team-browser.mjs` and `node test/assistants-browser.mjs`. Repeat both browser trials with `--webkit`. Use synthetic accounts and intercepted callbacks. Check denial, code replay, wrong audience, session expiry, conflicts and revocation. In hosted acceptance use an isolated manager, restore each read marker, revoke test authorizations and confirm the unchanged board. A rollback to the prior release removes the endpoints. Revoke grants before rollback to prevent their reuse if the feature returns before expiration.
+Run `npm test`, `npm run build`, `node test/team-browser.mjs`, `node test/work-browser.mjs` and `node test/assistants-browser.mjs`. Repeat the browser trials with `--webkit`. Use synthetic accounts and intercepted callbacks. Check denial, code replay, wrong audience, session expiry, conflicts and revocation. In hosted acceptance use an isolated manager, restore each read marker, revoke test authorizations and confirm the unchanged board. A rollback to the prior release removes the endpoints. Revoke grants before rollback to prevent their reuse if the feature returns before expiration.

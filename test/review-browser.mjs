@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
 import { Board } from '../src/board.mjs';
+import { eligibleDraft, releaseDraft } from '../src/release-draft.mjs';
 import { resolveProject } from '../src/catalog.mjs';
 import { changeRound, roundView, intakeRound, writable } from '../src/rounds.mjs';
 
@@ -59,6 +60,7 @@ async function exercise(width) {
       }
       if (file === 'api/state') {
         const tickets = board.list(team);
+        if (team) for (const ticket of tickets) if (eligibleDraft(ticket)) ticket.releaseDraft = true;
         return route.fulfill({
           json: {
             project: project.id,
@@ -79,6 +81,10 @@ async function exercise(width) {
       const { project: id, ...input } = req.postDataJSON();
       assert.equal(id, project.id);
       assert.equal((await req.allHeaders())['x-qa-csrf'], csrf);
+      if (file === 'api/release-draft') {
+        assert.ok(team);
+        return route.fulfill({ json: releaseDraft(input, board.list(true), site, current) });
+      }
       assert.equal(team, ['api/rounds', 'api/update'].includes(file));
       let response;
       if (file === 'api/rounds') response = { ok: true, ...changeRound(current, input) };
@@ -177,6 +183,16 @@ async function exercise(width) {
     await page.locator('dialog[open]').waitFor();
     assert.ok(await page.isHidden('#edit'));
     assert.equal(current.tickets[0].decisions.length, 2);
+    await page.locator('.qa-draft > summary').click();
+    const ready = button(page, 'Abrir Logs of Change');
+    await ready.waitFor();
+    assert.ok(await ready.isDisabled());
+    await page.getByLabel('Cambio realizado').fill('Corregimos el texto del menú.');
+    await page.locator('.draft-consent input').check();
+    assert.ok(await ready.isEnabled());
+    await fits();
+    await page.getByLabel('Cambio realizado').fill('Texto vigente');
+    assert.ok(await ready.isDisabled());
     await click('Cerrar');
     await enter('report');
     assert.ok(await page.isHidden('#capture'));

@@ -1,6 +1,16 @@
 # Private delivery drafts in Logs of Change
 
-Use the [Node 24 adapter](../src/integrations/logs-of-change.mjs) after work has been implemented and verified. A trusted operator prepares separate, public-safe release copy and reviews the exact destination and text. Sending creates a **private draft** in Logs of Change. QA can operate independently with no provider account or credentials.
+## Reviewed TEST handoff from the board
+
+Open a client-approved ticket in an enabled project as a manager. Choose **Preparar borrador para Logs of Change**. The initial suggestion uses only the catalog page, control and change category. Reference the approved text locally to write the actual outcome. Check all three editable fields and confirm they are safe to share. A legacy technical closure, a pending decision or a reopened ticket cannot generate this draft.
+
+Choose **Abrir Logs of Change**. Sign in there, select the intended organization and project, choose **Nueva entrega** and then **Importar desde QA** within ten minutes. Keep the QA preview open. The two windows check their exact TEST origins and the current request. The QA service rechecks the manager, current board approval, ticket and work versions and validates the outgoing copy. The transfer is limited to a title, scope and change list. If the browser detaches the windows, choose **Copiar borrador** and paste the reviewed copy in the import field. The clipboard contains plain text and cannot recheck later changes. Discard obsolete copies.
+
+Review the imported text and destination before **Guardar borrador**. Importing only fills an empty editor. It is not proof of acceptance in Logs of Change. The existing editor action saves a private draft with the editor's own access. No integration key, new plan or automatic publication is involved. Never retry an ambiguous save without first checking existing deliveries.
+
+## Separate server-side integration
+
+Use the [Node 24 adapter](../src/integrations/logs-of-change.mjs) for operator-managed delivery batches. A trusted operator prepares separate, public-safe release copy and reviews the exact destination and text. Sending creates a **private draft** in Logs of Change. QA can operate independently with no provider account or credentials.
 
 The adapter has no listener, browser endpoint, background job, automatic transport or dependency on QA login. It cannot read releases, submit a revision for approval, accept work, publish a dashboard, send invitations or change a site's deployment.
 

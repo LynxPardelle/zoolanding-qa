@@ -46,7 +46,7 @@
 .work-tabs {
   margin: 24px 0 20px;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 10px;
 }
 .work-tab {
@@ -72,6 +72,63 @@
 }
 .work-tab[data-view='mine'] {
   --accent: #39579a;
+}
+.work-tab[data-view='implement'] {
+  --accent: #345c8c;
+  background: #f1f6fd;
+  padding-inline: 10px;
+}
+.work-implementation-help {
+  margin-top: 15px;
+}
+.work-implementation-help > p {
+  margin-bottom: 10px;
+}
+.work-plan label {
+  display: grid;
+  gap: 4px;
+  max-width: 300px;
+  margin-top: 10px;
+}
+.work-implementation {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  grid-column: 1/-1;
+  border-top: 1px solid var(--edge);
+  padding-top: 10px;
+  font-size: 14px;
+  color: var(--green);
+  font-weight: 600;
+}
+.work-implementation button {
+  width: auto;
+  min-height: 44px;
+  padding: 9px 14px;
+  font-size: 14px;
+}
+@media (max-width: 1080px) {
+  .work-tabs {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .work-tab[data-view='implement'] {
+    grid-column: 1/-1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px;
+    min-height: 44px;
+  }
+  .work-tab[data-view='implement'] b {
+    font-size: 21px;
+  }
+}
+@media (max-width: 560px) {
+  .work-implementation button {
+    width: 100%;
+  }
 }
 .work-tab[data-view='unassigned'] {
   --accent: #694b8d;
@@ -945,4 +1002,16 @@
   accent-color: var(--green);
   margin: 0;
   cursor: pointer;
+}
+
+@media (max-width: 720px) {
+  .work details.qa-testing {
+    padding: 3px 8px;
+    margin-block: 4px;
+    font-size: 12px;
+    line-height: 1.3;
+  }
+  .work details.qa-testing summary {
+    padding: 6px 0;
+  }
 }
