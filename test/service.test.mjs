@@ -2646,6 +2646,13 @@ test('only managers can prepare a current approved draft with separate reviewed 
   await ask(5, { ...copy, reviewed: 'no' }, 400);
   await ask(5, { ...copy, change: 'Escribe a demo@example.test' }, 400);
   await ask(5, { ...copy, change: 'Revisar QA-002' }, 400);
+  const multiline = await ask(5, { ...copy, summary: 'Menú móvil\r\n\r\nMejor contraste' });
+  assert.equal(multiline.summary, 'Menú móvil\n\nMejor contraste');
+  await ask(5, { ...copy, summary: 'Menú\nPR\n#12' }, 400);
+  await ask(5, { ...copy, summary: 'Menú\n\u0000' }, 400);
+  await ask(5, { ...copy, title: 'Menú\nInicio' }, 400);
+  await ask(5, { ...copy, change: 'Menú\nInicio' }, 400);
+  await ask(5, { ...copy, change: 'Menú\u2028Inicio' }, 400);
   await ask(5, { ...copy, location: 'otra aplicación' }, 400);
   assert.deepEqual((await ask(5, copy)).changes, [copy.change]);
   assert.equal(f.events.length, before);

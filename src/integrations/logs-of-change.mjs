@@ -50,8 +50,11 @@ export function releaseCopy({ title, summary, changes }) {
     changes: [publicText(changes[0], 700)],
   };
   if (
-    [body.title, body.summary, ...body.changes].some((s) =>
-      /[\p{C}]|\bloc_|\bbearer\s|\b(?:issue|pr)\s*#?\d+|\b[a-z0-9-]+\.(?:com|net|mx|org|io)\b/iu.test(s),
+    [body.title, ...body.changes].some((s) => /[\n\u2028\u2029]/u.test(s)) ||
+    [body.title, body.summary, ...body.changes].some(
+      (s) =>
+        /\p{C}/u.test(s.replaceAll('\n', '')) ||
+        /\bloc_|\bbearer\s|\b(?:issue|pr)\s*#?\d+|\b[a-z0-9-]+\.(?:com|net|mx|org|io)\b/iu.test(s),
     )
   )
     throw Error();
