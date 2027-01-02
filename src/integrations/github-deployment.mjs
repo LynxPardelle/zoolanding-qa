@@ -103,7 +103,10 @@ export async function deploymentForPull(repo, number, fetchImpl, { token, deadli
     )
       return;
     const file = /^\.github\/workflows\/deploy(?:-serverless)?(?:-([a-z]+))?\.ya?ml$/.exec(run.path);
-    if (!file || environment(file[1] ?? run.head_branch) !== target) return;
+    // The generic promotion workflow maps main to the production environment.
+    // Never treat an environment named "main" as evidence of a release.
+    const branchStage = run.head_branch === 'main' ? 'production' : run.head_branch;
+    if (!file || environment(file[1] ?? branchStage) !== target) return;
     const state = outcome(latest.state, run);
     if (state) return { environment: target, state, checkedAt: new Date().toISOString() };
   } catch {

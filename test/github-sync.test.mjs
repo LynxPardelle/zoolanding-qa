@@ -262,6 +262,27 @@ test('a scheduled recheck verifies the merged SHA, environment and specific depl
   assert.equal(f.board.work['QA-001'].prState, 'merged');
 });
 
+test('only a matching production deployment maps the main branch of the generic workflow', async () => {
+  for (const [branch, label, expected] of [
+    ['main', 'production', 'production'],
+    ['main', 'testing', undefined],
+    ['main', 'main', undefined],
+    ['testing', 'production', undefined],
+    ['testing', 'testing', 'testing'],
+    ['development', 'development', 'development'],
+  ]) {
+    const f = deployFixture();
+    Object.assign(f.run, {
+      path: '.github/workflows/deploy.yml',
+      event: 'workflow_dispatch',
+      head_branch: branch,
+    });
+    f.entry.environment = f.last.environment = label;
+    await runGithub(f.deps, undefined, { repo: selected, kind: 'pr', number: 14 });
+    assert.equal(f.board.work['QA-001'].deployment?.environment, expected);
+  }
+});
+
 test('an Issue can discover a merged PR and its deployment in one pass', async () => {
   const f = deployFixture();
   f.board.work['QA-001'].pr = '';
