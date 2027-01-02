@@ -2619,6 +2619,51 @@ test('work updates reject invalid dates, priorities, links and stale board or pl
   assert.equal(cleared.status, 'doing');
 });
 
+test('only managers can prepare a current approved draft with separate reviewed release copy', async () => {
+  const f = await followup();
+  await enableRounds(f.store);
+  const { id } = await f.post(f.reporter);
+  const ask = (revision, extra = {}, code = 200, actor = f.manager) =>
+    f.call('release-draft', actor, { id, revision, workVersion: 0, ...extra }, { code });
+  await ask(1, {}, 409);
+  await propose(f.call, f.manager, id);
+  await ask(4, {}, 409);
+  await f.call('decision', f.reporter, { id, revision: 4, decision: 'approve' });
+  const before = f.events.length,
+    mail = f.sent.length;
+  assert.equal((await f.list(f.manager))[0].releaseDraft, true);
+  assert.equal((await f.list(f.reporter))[0].releaseDraft, undefined);
+  const draft = await ask(5);
+  assert.deepEqual(Object.keys(draft).sort(), ['changes', 'summary', 'title', 'type']);
+  assert.equal(draft.type, 'qa-draft-v1');
+  for (const s of [id, internal.note, internal.evidence, proposal, report.expected])
+    assert.ok(!JSON.stringify(draft).includes(s));
+  await ask(5, {}, 403, f.reporter);
+  await ask(5, {}, 403, await f.login('ops'));
+  await ask(4, {}, 409);
+  await ask(5, { workVersion: 1 }, 409);
+  const copy = { title: 'Menú', summary: 'Mejora de navegación', change: 'Más contraste', reviewed: 'yes' };
+  await ask(5, { ...copy, reviewed: 'no' }, 400);
+  await ask(5, { ...copy, change: 'Escribe a demo@example.test' }, 400);
+  await ask(5, { ...copy, change: 'Revisar QA-002' }, 400);
+  const multiline = await ask(5, { ...copy, summary: 'Menú móvil\r\n\r\nMejor contraste' });
+  assert.equal(multiline.summary, 'Menú móvil\n\nMejor contraste');
+  await ask(5, { ...copy, summary: 'Menú\nPR\n#12' }, 400);
+  await ask(5, { ...copy, summary: 'Menú\n\u0000' }, 400);
+  await ask(5, { ...copy, title: 'Menú\nInicio' }, 400);
+  await ask(5, { ...copy, change: 'Menú\nInicio' }, 400);
+  await ask(5, { ...copy, change: 'Menú\u2028Inicio' }, 400);
+  await ask(5, { ...copy, location: 'otra aplicación' }, 400);
+  assert.deepEqual((await ask(5, copy)).changes, [copy.change]);
+  assert.equal(f.events.length, before);
+  assert.equal(f.sent.length, mail);
+  await f.call('update', f.manager, { ...internal, id, status: 'doing', revision: 5 });
+  await ask(5, copy, 409);
+  await ask(6, copy, 409);
+  await teamGet(f, 'app-releases', f.reporter, 403);
+  assert.deepEqual((await teamGet(f, 'app-releases')).releases, []);
+});
+
 test('internal planning on an approved change leaves the customer history, inbox and email unchanged', async () => {
   const f = await portalFixture();
   const access = await f.call('clients', f.manager, create);
@@ -2932,7 +2977,7 @@ for (const [provider, uri, mode] of [
         assert.ok(!r.body.includes(report.expected));
         return JSON.parse(r.body).result;
       };
-      assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 3 : 5);
+      assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 4 : 6);
       await workRepos(f);
       await f.call('work-save', f.manager, workInput);
       const list = await tools(token.access_token, 'qa_list_tickets', {});
@@ -2948,8 +2993,21 @@ for (const [provider, uri, mode] of [
       assert.deepEqual(work.structuredContent.pr, { repositorySlot: 2, number: 43, state: null });
       assert.equal(work.structuredContent.deployment, null);
       assert.equal(work.structuredContent.url, origin + '/projects?project=' + project + '#work/' + id);
+      const inbox = await tools(token.access_token, 'qa_list_implementation', {});
+      assert.equal(inbox.structuredContent.total, 1);
+      const [task] = inbox.structuredContent.tasks;
+      assert.equal(task.id, id);
+      assert.equal(task.workVersion, 1);
+      assert.equal(task.implementationReady, true);
+      assert.equal(task.priority, workFields.priority);
+      assert.deepEqual(task.pr, work.structuredContent.pr);
+      assert.equal(
+        (await tools(token.access_token, 'qa_get_work_context', { project, id, revision: 1, workVersion: 0 }))
+          .isError,
+        true,
+      );
       for (const value of [workFields.assignee, 'Team/Repo', 'Team/API', 'github.com'])
-        assert.ok(!JSON.stringify(work).includes(value));
+        assert.ok(!JSON.stringify([work, inbox]).includes(value));
       assert.equal((await teamGet(f, 'team')).projects[0].tickets[0].read, false);
       const missing = await tools(token.access_token, 'qa_get_work_context', { project: 'absent', id });
       assert.equal(missing.isError, true);
@@ -2968,10 +3026,11 @@ for (const [provider, uri, mode] of [
       const renewal = { grant_type: 'refresh_token', refresh_token: token.refresh_token };
       const next = await exchange(renewal);
       await exchange(renewal, 400);
-      assert.equal((await tools(next.access_token)).tools.length, mode === 'read' ? 3 : 5);
+      assert.equal((await tools(next.access_token)).tools.length, mode === 'read' ? 4 : 6);
       const [link] = (await teamGet(f, 'assistants')).connections;
       await f.call('assistant-revoke', f.manager, { provider, version: link.version });
       await tools(next.access_token, 'qa_get_work_context', { project, id }, 401);
+      await tools(next.access_token, 'qa_list_implementation', {}, 401);
       await tools(next.access_token, null, null, 401);
       await tools(token.access_token, null, null, 401);
       await exchange({ ...renewal, refresh_token: next.refresh_token }, 400);

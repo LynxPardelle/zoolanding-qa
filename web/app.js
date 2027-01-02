@@ -729,6 +729,7 @@ async function load() {
         save: mutate('work-save'),
         configure: mutate('work-repo'),
         sync: mutate('work-sync'),
+        releases: () => api('app-releases'),
         verifyIssueAccess: async (repo) => {
           const valid = () => current === state && workView() && !pending;
           if (!valid()) throw new Error('Actualiza la vista antes de continuar.');
@@ -1126,6 +1127,10 @@ function testingReview(t, submit) {
     published:
       'La página y su configuración pública responden en TEST. No se pudo vincular la versión a una ejecución.',
     workflow: 'GitHub confirmó el despliegue en TEST. Revisa el cambio en la aplicación.',
+    application:
+      'La versión que sirve la aplicación en TEST coincide con el PR vinculado. Comprueba el cambio en pantalla.',
+    branch:
+      'La versión de la aplicación coincide con la rama de entrega. Falta vincular el PR específico del cambio.',
     manual: 'No hay evidencia automática del despliegue. Revisa la aplicación en TEST antes de continuar.',
   };
   const summary = el('p');
@@ -1187,6 +1192,178 @@ function testingReview(t, submit) {
     proof: () => (stamp && reviewed.checked ? { testingStamp: stamp, reviewed: 'yes' } : undefined),
   };
 }
+function approvedDraft(t) {
+  const box = el('details', null, 'qa-draft');
+  const heading = el('summary', 'Preparar borrador para Logs of Change');
+  const note = el('p');
+  note.setAttribute('role', 'status');
+  const panel = el('div');
+  box.append(heading, note, panel);
+  const key = { id: t.id, revision: t.revision, workVersion: t.workVersion ?? 0 };
+  const destination = 'https://test.logsofchange.lynxpardelle.com';
+  let child,
+    expires = 0,
+    loading = false;
+  const cancel = () => {
+    child = undefined;
+    expires = 0;
+  };
+  dialog.addEventListener('close', cancel, { once: true });
+  box.ontoggle = async () => {
+    if (!box.open) {
+      cancel();
+      return;
+    }
+    if (loading || panel.childElementCount) return;
+    loading = true;
+    note.textContent = 'Comprobando la aprobación…';
+    try {
+      const draft = await api('release-draft', key);
+      if (!box.isConnected || !dialog.open) return;
+      const fields = {};
+      note.textContent =
+        'La propuesta sigue aprobada. Completa el texto con el resultado concreto, sin datos privados.';
+      const invalidate = () => {
+        cancel();
+        reviewed.checked = false;
+        update();
+        note.textContent = 'Revisa el texto actualizado antes de compartirlo.';
+      };
+      for (const [field, label, value, max] of [
+        ['title', 'Nombre de la entrega', draft.title, 160],
+        ['summary', 'Alcance', draft.summary, 5000],
+        ['change', 'Cambio realizado', draft.changes[0], 700],
+      ]) {
+        const wrap = el('label', label);
+        const input = el(field === 'title' ? 'input' : 'textarea');
+        input.value = value;
+        input.maxLength = max;
+        input.oninput = invalidate;
+        fields[field] = input;
+        wrap.append(input);
+        panel.append(wrap);
+      }
+      const approved = t.decisions.at(-1);
+      const source = el('details');
+      source.append(el('summary', 'Consultar texto aprobado en QA'), el('p', approved.summary));
+      const consent = el(
+        'label',
+        'Revisé el texto para compartirlo con Logs of Change en TEST.',
+        'draft-consent',
+      );
+      const reviewed = el('input');
+      reviewed.type = 'checkbox';
+      consent.prepend(reviewed);
+      const actions = el('div', null, 'draft-actions');
+      const fallback = el('textarea');
+      fallback.readOnly = true;
+      fallback.hidden = true;
+      fallback.setAttribute('aria-label', 'Texto para copiar a Logs of Change');
+      const read = async () => {
+        if (!reviewed.checked || !dialog.open || !box.open || !box.isConnected) return;
+        const values = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.value]));
+        try {
+          const copy = await api('release-draft', { ...key, ...values, reviewed: 'yes' });
+          if (
+            reviewed.checked &&
+            box.open &&
+            dialog.open &&
+            box.isConnected &&
+            Object.keys(values).every((k) => fields[k].value === values[k])
+          )
+            return copy;
+        } catch (e) {
+          invalidate();
+          note.textContent = e.status ? e.message : 'No se pudo verificar la aprobación. Inténtalo de nuevo.';
+        }
+      };
+      const open = button('Abrir Logs of Change', () => {
+        if (!reviewed.checked) return;
+        child = window.open(destination + '/', '_blank');
+        expires = Date.now() + 600000;
+        note.textContent = child
+          ? 'Elige el proyecto en Logs of Change y pulsa Nueva entrega → Importar desde QA. Mantén esta ventana abierta.'
+          : 'Se bloqueó la ventana. Usa Copiar borrador y pégalo en Nueva entrega.';
+      });
+      const copy = button(
+        'Copiar borrador',
+        async () => {
+          const body = await read();
+          if (!body) return;
+          const text = JSON.stringify(body);
+          try {
+            await navigator.clipboard.writeText(text);
+            note.textContent =
+              'Borrador copiado. En Logs of Change, elige Nueva entrega y pégalo en el campo de QA.';
+          } catch {
+            fallback.hidden = false;
+            fallback.value = text;
+            fallback.focus();
+            fallback.select();
+            note.textContent = 'Copia el texto seleccionado y pégalo en Nueva entrega.';
+          }
+        },
+        'secondary',
+      );
+      const update = () => {
+        fallback.hidden = true;
+        fallback.value = '';
+        open.disabled = copy.disabled =
+          !reviewed.checked || Object.values(fields).some((f) => !f.value.trim());
+      };
+      reviewed.onchange = () => {
+        cancel();
+        update();
+      };
+      update();
+      const exchange = async (event) => {
+        const request = event.data?.request;
+        if (
+          !child ||
+          event.origin !== destination ||
+          event.source !== child ||
+          event.data?.type !== 'qa-draft-request' ||
+          typeof request !== 'string' ||
+          !/^[0-9a-f-]{36}$/.test(request)
+        )
+          return;
+        if (Date.now() > expires) {
+          invalidate();
+          note.textContent = 'Se venció la vista previa. Vuelve a revisar el texto.';
+          return;
+        }
+        const receiver = child;
+        const body = await read();
+        if (receiver !== child) return;
+        cancel();
+        receiver.postMessage({ type: 'qa-draft-response', request, copy: body ?? null }, destination);
+        if (body)
+          note.textContent =
+            'Texto enviado al formulario. Revisa el proyecto y pulsa Guardar borrador en Logs of Change.';
+      };
+      window.addEventListener('message', exchange);
+      dialog.addEventListener('close', () => window.removeEventListener('message', exchange), { once: true });
+      actions.append(open, copy);
+      panel.append(
+        source,
+        el(
+          'p',
+          'Solo se comparten los tres campos editables. Elige el proyecto de destino y confirma el guardado allí.',
+        ),
+        consent,
+        actions,
+        fallback,
+      );
+    } catch (error) {
+      note.textContent = error.status
+        ? error.message
+        : 'No se pudo preparar el borrador. Cierra y vuelve a abrir esta sección.';
+    } finally {
+      loading = false;
+    }
+  };
+  return box;
+}
 function inspect(t) {
   const history = t.clarifications || [],
     waiting = !!history.length && !history.at(-1).answer;
@@ -1210,6 +1387,7 @@ function inspect(t) {
     detail.append(...planningSummary(t), plan);
   }
   detail.append(decision(t, true));
+  if (state.admin && t.releaseDraft && t.status === 'done') detail.append(approvedDraft(t));
   if (locked(t)) detail.append(el('strong', 'Ronda cerrada · Solo lectura'));
   if (t.actual) detail.append(el('strong', 'Resultado actual'), el('p', t.actual));
   for (const row of history)

@@ -4,6 +4,7 @@ import { REGISTRY, rootPk, compiled } from './landings.mjs';
 import { permanentAdmin } from './administrator.mjs';
 import { markTeam } from './team.mjs';
 import { overview } from './overview.mjs';
+import { workIdentity } from './work.mjs';
 import { teamMcp } from './integrations/team-mcp.mjs';
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -323,11 +324,11 @@ async function invoke(deps, raw, headers) {
   const canWrite = session.allowed.includes('qa.manage');
   await store.limit('MCP#USER#' + hash(session.sub), 90);
   let registry;
-  const snapshot = async (workProject) => {
+  const snapshot = async (workProject, implementation = false) => {
     await store.limit('MCP#SNAPSHOT#' + hash(session.sub), 18);
     registry = await store.get(REGISTRY);
-    // One project for a work handoff. Use the dashboard's validated workFields
-    // projection, without fetching assignments or other projects' boards.
+    // Restrict a focused request to one board. The implementation inbox uses
+    // validated work fields without fetching personal read or assignment rows.
     const view = workProject
       ? { ...registry, projects: registry.projects.filter((site) => site?.id === workProject) }
       : registry;
@@ -335,7 +336,7 @@ async function invoke(deps, raw, headers) {
       store,
       registry: view,
       now: now(),
-      ...(workProject ? { work: true } : { team: session }),
+      ...(workProject || implementation ? { work: true } : { team: session }),
     });
     await validateGrant(deps, session);
     ensure((await store.get(REGISTRY))?.version === registry.version, denied, 409);
@@ -381,7 +382,16 @@ async function invoke(deps, raw, headers) {
         args.status,
     };
   };
-  return teamMcp({ raw, headers, origin, canWrite, snapshot, mark, prepare });
+  return teamMcp({
+    raw,
+    headers,
+    origin,
+    canWrite,
+    snapshot,
+    mark,
+    prepare,
+    me: workIdentity(session, now()).me,
+  });
 }
 
 const metadata = '/.well-known/oauth-protected-resource';

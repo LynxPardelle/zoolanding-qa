@@ -155,8 +155,77 @@ function assistantPrompt(project, id, prepare) {
     group('work-draft', copy, link('Conectar asistentes ↗', '/assistants', 'work-gh-link', true)),
     status,
   );
-  if (prepare) details.append(button('Preparar implementación', () => prepare(query), 'work-prepare'));
+  if (prepare) details.append(button('Preparar implementación', prepare, 'work-prepare'));
   return details;
+}
+
+function canPrepare(p, t) {
+  return (
+    p.enabled === true &&
+    !t.waiting &&
+    !t.issuePending &&
+    ['new', 'doing', 'verify'].includes(t.status) &&
+    /^[a-z][a-z0-9-]{0,49}$/.test(p.id) &&
+    /^QA-\d{3}$/.test(t.id) &&
+    Number.isSafeInteger(t.revision) &&
+    t.revision > 0 &&
+    Number.isSafeInteger(t.workVersion) &&
+    t.workVersion >= 0 &&
+    p.repos.every(validRepo)
+  );
+}
+
+// Same eligibility as qa_list_implementation. Keep verification and code
+// review separate from the queue of changes to implement.
+function forImplementation(t, p) {
+  return (
+    canPrepare(p, t) &&
+    t.waiting === false &&
+    t.status !== 'verify' &&
+    !['open', 'merged'].includes(t.prState)
+  );
+}
+
+function planningPrompt() {
+  const box = el('details', null, 'work-assistant work-plan');
+  const result = el('p', null, 'op-muted');
+  result.setAttribute('role', 'status');
+  const prompt = el('p', null, 'work-prompt');
+  const scope = select('plan-scope', [
+    ['mine', 'Mis tareas'],
+    ['unassigned', 'Sin asignar'],
+    ['all', 'Todo el equipo'],
+  ]);
+  const render = () => {
+    const args = JSON.stringify({ assignment: scope.value });
+    result.textContent = '';
+    prompt.textContent =
+      'Consulta qa_list_implementation con ' +
+      args +
+      ' y sigue nextOffset. Si partial es verdadero, indica qué información falta. ' +
+      'Propón hasta tres tareas por prioridad y fecha. Para cada una confirma el proyecto, folio, revision y workVersion con qa_get_work_context. ' +
+      'Si la tarea sigue lista, resume el avance, las referencias técnicas y el siguiente paso. Incluye el enlace al editor de QA. ' +
+      'Solicita el objetivo y los criterios de aceptación al equipo. No inventes requisitos ni modifiques nada.';
+  };
+  scope.onchange = render;
+  render();
+  box.append(
+    el('summary', 'Pedir un plan a mi IA'),
+    el(
+      'p',
+      'La consulta abarca todos los proyectos de la cuenta, sin los filtros de esta pantalla. Elige el alcance y revisa el texto antes de copiarlo.',
+      'op-muted',
+    ),
+    field('Tareas para el plan', scope),
+    prompt,
+    group(
+      'work-draft',
+      button('Copiar consulta', () => copyPrompt(prompt, result), 'secondary'),
+      link('Conectar asistentes ↗', '/assistants', 'work-gh-link', true),
+    ),
+    result,
+  );
+  return box;
 }
 
 function safeBriefText(value) {
@@ -176,7 +245,11 @@ function safeBriefPath(path) {
 }
 
 // Separate sheet and form so typed drafts never enter the assignment, ticket or Issue payload.
-function implementationDraft(panel, p, t, query) {
+function implementationDraft(panel, p, t) {
+  const implement = forImplementation(t, p);
+  const query =
+    'Consulta qa_get_work_context con ' +
+    JSON.stringify({ project: p.id, id: t.id, revision: t.revision, workVersion: t.workVersion });
   const { dialog, heading, form, body, message, error, save, cancel, reset, open } = sheet(
     panel,
     'Preparar implementación',
@@ -325,7 +398,7 @@ function implementationDraft(panel, p, t, query) {
       query +
         '. Verifica la revisión ' +
         t.revision +
-        ', el proyecto activo y las referencias antes de editar. Si falta acceso, la tarea cambió o está en aprobación o cerrada, detente y consulta al equipo.',
+        ', el proyecto activo y las referencias. Si falta acceso o la tarea cambió, detente y consulta al equipo.',
       p.repos.length
         ? 'Trabaja solo en el repositorio ' +
           target.value +
@@ -337,7 +410,10 @@ function implementationDraft(panel, p, t, query) {
       section('Archivos a investigar', paths.join('\n')),
       section('Criterios de aceptación', text(criteria)),
       section('Pruebas adicionales', text(tests)),
-      'Lee las instrucciones del repositorio. Reproduce el problema, implementa el cambio y ejecuta las pruebas aplicables. Si afecta la interfaz, comprueba escritorio y móvil. Informa qué archivos cambiaste, resultados y límites.',
+      'Lee las instrucciones del repositorio. Propón un plan con los archivos a revisar y una prueba para cada criterio.',
+      implement
+        ? 'Si implementationReady no es verdadero, detente y consulta al equipo. Reproduce el problema, implementa el cambio y ejecuta las pruebas aplicables. Si afecta la interfaz, comprueba escritorio y móvil. Informa qué archivos cambiaste, resultados y límites.'
+        : 'La tarea está en revisión. Compara el trabajo existente con los criterios y describe qué falta comprobar. No edites archivos.',
       'Conserva los cambios locales existentes. No publiques, envíes mensajes, despliegues ni modifiques QA o GitHub.',
     ]
       .filter(Boolean)
@@ -803,23 +879,16 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
   const assignee = input('assignee', 'text', t.assignee, 'Sin asignar');
   if (t.context) body.append(el('p', t.context, 'work-context'));
   if (/^[a-z][a-z0-9-]{0,49}$/.test(p.id) && /^QA-\d{3}$/.test(t.id)) {
-    const canPrepare =
-      p.enabled &&
-      !t.issuePending &&
-      ['new', 'doing', 'verify'].includes(t.status) &&
-      Number.isSafeInteger(t.revision) &&
-      t.revision > 0 &&
-      p.repos.every(validRepo);
     body.append(
       assistantPrompt(
         p.id,
         t.id,
-        canPrepare &&
-          ((query) => {
+        canPrepare(p, t) &&
+          (() => {
             if (dirty()) return error('Guarda los cambios antes de preparar una implementación.');
             dialog.close();
             dialog.remove();
-            implementationDraft(panel, p, t, query);
+            implementationDraft(panel, p, t);
           }),
       ),
     );
@@ -1121,7 +1190,7 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
   open();
 }
 
-function workRow({ p, t, observed }, edit, state, person, mark) {
+function workRow({ p, t, observed }, edit, state, person, mark, prepare) {
   const row = el('li');
   row.dataset.project = p.id;
   row.dataset.id = t.id;
@@ -1170,6 +1239,23 @@ function workRow({ p, t, observed }, edit, state, person, mark) {
   const open = button('Editar', edit, 'secondary work-edit');
   open.setAttribute('aria-label', 'Editar ' + scope);
   row.append(identity, assigned, due, urgency, git, open);
+  if (prepare) {
+    const handoff = button('Preparar tarea', prepare);
+    handoff.setAttribute('aria-label', 'Preparar tarea ' + scope);
+    row.append(
+      group(
+        'work-implementation',
+        el(
+          'span',
+          'Revisión ' +
+            t.revision +
+            ' · ' +
+            (t.pr ? 'Revisar el PR vinculado' : t.issue ? 'Revisar el Issue' : 'Definir el alcance'),
+        ),
+        handoff,
+      ),
+    );
+  }
   if (mark) {
     const info = group(null, el('strong', 'Nueva asignación'));
     if (t.assignmentAt) info.append(el('span', clock.format(new Date(t.assignmentAt)) + ' CT'));
@@ -1213,6 +1299,7 @@ export function mountWork({
   acknowledge,
   assignmentMail,
   githubSettings,
+  releases,
 }) {
   const panel = el('section', null, 'work');
   panel.setAttribute('aria-labelledby', 'work-title');
@@ -1264,13 +1351,19 @@ export function mountWork({
     late: ['Vencidos', (t) => pending(t) && t.due && t.due < state.today],
     today: ['Para hoy', (t) => pending(t) && t.due === state.today],
     done: ['Finalizados', (t) => !pending(t)],
+    implement: ['Para implementar', forImplementation],
   };
   const elevated = (a, b) => rank[a.t.priority] - rank[b.t.priority];
   const recent = (a, b) => b.t.updatedAt.localeCompare(a.t.updatedAt);
   const deadline = (a, b) => (a.t.due || 'z').localeCompare(b.t.due || 'z');
   const order = {
     due: (a, b) => deadline(a, b) || elevated(a, b) || recent(a, b),
-    priority: (a, b) => elevated(a, b) || deadline(a, b) || recent(a, b),
+    priority: (a, b) =>
+      elevated(a, b) ||
+      deadline(a, b) ||
+      recent(a, b) ||
+      a.p.id.localeCompare(b.p.id) ||
+      a.t.id.localeCompare(b.t.id),
     recent,
   };
   const git = {
@@ -1415,6 +1508,47 @@ export function mountWork({
   );
   const noticeBar = group('work-notices', noticeTitle, noticeButton);
   panel.append(noticeBar);
+  if (releases && state.appReleases === true) {
+    const checks = el('details', null, 'qa-testing');
+    const title = el('summary', 'Versiones de aplicaciones en TEST');
+    const rows = el('div');
+    checks.append(title, rows);
+    checks.hidden = true;
+    noticeBar.before(checks);
+    releases()
+      .then((result) => {
+        if (!checks.isConnected || result.registryVersion !== state.registryVersion) return;
+        for (const item of result.releases) {
+          const project = projects.find((p) => p.id === item.project && p.enabled && !p.unreadable);
+          if (!project) continue;
+          const text =
+            item.state === 'matched'
+              ? 'Coincide con la rama de entrega'
+              : item.state === 'different'
+                ? 'Se muestra otra versión'
+                : 'No se pudo comprobar la versión';
+          const at = new Intl.DateTimeFormat('es-MX', {
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZone: 'America/Chicago',
+          }).format(new Date(item.checkedAt));
+          rows.append(el('p', project.title + ' · ' + text + ' · ' + at + ' CT'));
+        }
+        if (!rows.childElementCount) return;
+        const confirmed = result.releases.filter((r) => r.state === 'matched').length;
+        title.textContent =
+          'Aplicaciones en TEST · ' + confirmed + ' de ' + result.releases.length + ' versiones verificadas';
+        checks.open =
+          confirmed !== result.releases.length && !window.matchMedia('(max-width: 720px)').matches;
+        checks.hidden = false;
+      })
+      .catch(() => {
+        if (checks.isConnected) {
+          title.textContent = 'No pudimos consultar las versiones de TEST. Pulsa Actualizar.';
+          checks.hidden = false;
+        }
+      });
+  }
   const tabs = group('work-tabs');
   tabs.setAttribute('role', 'group');
   tabs.setAttribute('aria-label', 'Vista de tareas');
@@ -1422,6 +1556,13 @@ export function mountWork({
     const tab = button(
       null,
       () => {
+        if (key === 'implement' && f.view !== key) {
+          f.previousOrder = f.order;
+          f.order = 'priority';
+        } else if (key !== 'implement' && f.view === 'implement') {
+          f.order = f.previousOrder ?? defaults.order;
+        }
+        toolbar.querySelector('[name=order]').value = f.order;
         f.view = key;
         refresh();
       },
@@ -1539,7 +1680,16 @@ export function mountWork({
   const prev = button('Anterior', () => move(-size), 'secondary');
   const next = button('Siguiente', () => move(size), 'secondary');
   const pager = group('work-pages', prev, next);
-  panel.append(tabs, expand, toolbar, group('work-result', summary, reset), list, empty, pager);
+  const inbox = group(
+    'work-implementation-help',
+    el(
+      'p',
+      'Tareas nuevas y en curso de proyectos activos. Prepara una tarea para compartirla o pide un plan de trabajo a tu asistente.',
+      'op-muted',
+    ),
+    planningPrompt(),
+  );
+  panel.append(tabs, expand, toolbar, inbox, group('work-result', summary, reset), list, empty, pager);
   root.replaceChildren(panel);
   function refresh() {
     f.offset = 0;
@@ -1565,6 +1715,7 @@ export function mountWork({
     );
   }
   function paint() {
+    inbox.hidden = f.view !== 'implement';
     noticeBar.hidden = !notices && f.view !== 'unread';
     noticeTitle.textContent = notices
       ? notices === 1
@@ -1589,9 +1740,9 @@ export function mountWork({
     for (const tab of tabs.children) {
       const key = tab.dataset.view;
       tab.setAttribute('aria-pressed', String(f.view === key));
-      tab.lastElementChild.textContent = matches.filter(({ t }) => views[key][1](t)).length;
+      tab.lastElementChild.textContent = matches.filter(({ t, p }) => views[key][1](t, p)).length;
     }
-    const items = matches.filter(({ t }) => views[f.view][1](t)).sort(order[f.order]);
+    const items = matches.filter(({ t, p }) => views[f.view][1](t, p)).sort(order[f.order]);
     const n = items.length;
     f.offset = Math.min(f.offset, Math.max(0, Math.ceil(n / size) - 1) * size);
     const visible = items.slice(f.offset, f.offset + size);
@@ -1605,6 +1756,7 @@ export function mountWork({
           state,
           people.get(aliasKey(item.t.assignee)),
           acknowledge && unread(item.t) ? commit(acknowledge, item.t.id + ' · Asignación vista') : null,
+          f.view === 'implement' ? () => implementationDraft(panel, item.p, item.t) : null,
         ),
       ),
     );
@@ -1621,9 +1773,11 @@ export function mountWork({
           ? 'No hay coincidencias. Prueba a limpiar los filtros.'
           : f.view === 'pending'
             ? 'Sin tareas pendientes. Consulta el historial en Finalizados.'
-            : f.view === 'mine'
-              ? 'No tienes tareas pendientes en esta vista. En Pendientes, pulsa Editar y después Asignarme.'
-              : 'No hay tareas en esta vista.';
+            : f.view === 'implement'
+              ? 'Sin tareas listas. Resuelve preguntas, bloqueos y publicaciones pendientes. Las tareas en revisión de código, pruebas o aprobación quedan fuera de esta bandeja.'
+              : f.view === 'mine'
+                ? 'No tienes tareas pendientes en esta vista. En Pendientes, pulsa Editar y después Asignarme.'
+                : 'No hay tareas en esta vista.';
   }
   paint();
   if (f.focus) {
