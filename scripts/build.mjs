@@ -33,6 +33,8 @@ for (const file of [
   'web/team.js',
   'web/team.css',
   'web/work.js',
+  'web/deliveries.js',
+  'web/deliveries.css',
   'web/assignment-mail.js',
   'web/github-settings.js',
   'web/github-return.html',

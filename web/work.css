@@ -157,7 +157,7 @@
 }
 .work-filters {
   display: grid;
-  grid-template-columns: 1.5fr 1.25fr 1fr 1fr 1fr 1.16fr;
+  grid-template-columns: 1.35fr 1.25fr repeat(4, minmax(0, 1fr)) 1.2fr;
   gap: 12px;
   align-items: end;
 }
@@ -290,6 +290,19 @@
 }
 .work-key {
   margin-bottom: 1px;
+}
+.work-ai-assignment {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: #f1f6fd;
+  border-radius: 10px;
+}
+.work-ai-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2e527d;
+  overflow-wrap: anywhere;
 }
 .work-late {
   color: #9c341f;

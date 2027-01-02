@@ -9,6 +9,14 @@ Managers can open **Mi trabajo** from [the project list](overview.md), [team not
 3. Set an optional due date and internal priority. Dates use the Central calendar (America/Chicago) across time zones. Priority is independent of client impact. Save, then use **Míos**, **Vencidos** or **Para hoy**. **Finalizados** shows completed work, including accepted changes.
 4. Open the ticket to read the private request, update workflow status, ask questions or review evidence. Manager cards show the due date, priority and presence of GitHub links. Refresh an already open board after edits in another tab.
 
+## Assign work to an assistant
+
+Open **Mi trabajo → Para implementar → Editar**. Under **Asignar a una IA**, choose Claude, ChatGPT, Gemini or Gemini CLI, then choose **Investigar**, **Implementar** or **Revisar**. Save the task. The assistant and its role appear alongside the human owner. Use **Asistente IA** in the filters to find these assignments or **Sin IA** to find unassigned tasks. **Mis tareas** and the directory continue to refer to people.
+
+An assignment records a plan for the team. Connecting an assistant and sharing the approved instructions are separate actions. Use **Pedir un plan a mi IA → Asignadas a esta IA** to prepare a query for the [connected assistant](assistants.md). For an investigation or review the generated task requests findings without file edits. Changes to the assistant alone leave the human assignment and its notification markers intact.
+
+Only eligible tasks can receive a new assignment. An existing assignment stays visible during a pause, question, review or closure and can be cleared by selecting **Sin IA**. Such tasks leave the implementation inbox until eligible again. The optional `assistant` and `assistantMode` fields in a work save are paired. Omitting both retains the prior choice and sending two empty strings removes it. Every change checks the same ticket revision and planning version as other work edits.
+
 ## Directory and personal alerts
 
 In **Directorio**, choose **Registrar mi alias** or **Agregar colaborador**. Use each person's exact **Mi trabajo** alias and a short display name. Only existing authorized managers can sign in and receive assignment alerts. Names and aliases are internal labels. They do not provision identities or limit project access. Pausing a person prevents new assignments and preserves earlier work. Use **Ver tareas** to redistribute their pending work. Load counts reflect the available projects and the Central calendar.
