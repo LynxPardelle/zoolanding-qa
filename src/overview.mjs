@@ -2,6 +2,8 @@ import { personalIndex, activityOf } from './team.mjs';
 import { assignmentReader } from './directory.mjs';
 import { workFields, workRepos } from './work.mjs';
 import { Board } from './board.mjs';
+import { deliveryView, reserved } from './deliveries.mjs';
+import { eligibleDraft } from './release-draft.mjs';
 import { publicClients } from './clients.mjs';
 import { compiled, domainName } from './landings.mjs';
 import { ensure } from './validation.mjs';
@@ -115,7 +117,8 @@ async function summarize(store, site, now, team, workRegistry, identity) {
     );
     const seen = team ? await personalIndex(store, pk, team) : null;
     const assigned = identity ? await assignmentReader(store, pk, identity) : undefined;
-    const tickets = new Board(pages, board.tickets, board.lastTicket).list(true).map((t) => {
+    const cards = new Board(pages, board.tickets, board.lastTicket).list(true);
+    const tickets = cards.map((t) => {
       const summary = ticketSummary(t);
       if (workRegistry) {
         const page = pages.find((p) => p.id === t.page);
@@ -124,6 +127,7 @@ async function summarize(store, site, now, team, workRegistry, identity) {
         return {
           ...summary,
           ...workFields(board, t, result.repos),
+          ...(identity && enabled && eligibleDraft(t) && !reserved(board, t) && { deliveryReady: true }),
           context,
           ...assigned?.(t, board.work?.[t.id]),
         };
@@ -133,7 +137,15 @@ async function summarize(store, site, now, team, workRegistry, identity) {
       return { ...summary, revision: t.revision, read: seen[t.id] === t.revision, activity: activityOf(t) };
     });
     const round = latestRound(board.rounds, tickets);
-    return { ...result, tickets, round };
+    return {
+      ...result,
+      tickets,
+      round,
+      ...(identity &&
+        board.deliveries?.length && {
+          deliveries: board.deliveries.map((d) => deliveryView(board, cards, d)),
+        }),
+    };
   } catch {
     return { ...result, unreadable: true, clients: null };
   }

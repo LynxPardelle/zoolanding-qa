@@ -9,6 +9,8 @@ const states = {
   done: 'Finalizado',
 };
 const priorities = { high: 'Alta', medium: 'Media', low: 'Baja' };
+const assistants = ['Claude', 'ChatGPT', 'Gemini', 'Gemini CLI'].map((name) => [name, name]);
+const assistantModes = { investigate: 'Investigar', implement: 'Implementar', review: 'Revisar' };
 const impacts = { high: 'alto', medium: 'medio', low: 'bajo' };
 const rank = { high: 0, medium: 1, low: 2, '': 3 };
 const progress = { open: 'Abierto', closed: 'Cerrado', draft: 'Borrador', merged: 'Integrado' };
@@ -193,18 +195,21 @@ function planningPrompt() {
   const prompt = el('p', null, 'work-prompt');
   const scope = select('plan-scope', [
     ['mine', 'Mis tareas'],
+    ['current', 'Asignadas a esta IA'],
     ['unassigned', 'Sin asignar'],
     ['all', 'Todo el equipo'],
   ]);
   const render = () => {
-    const args = JSON.stringify({ assignment: scope.value });
+    const args = JSON.stringify(
+      scope.value === 'current' ? { assistant: 'current' } : { assignment: scope.value },
+    );
     result.textContent = '';
     prompt.textContent =
       'Consulta qa_list_implementation con ' +
       args +
       ' y sigue nextOffset. Si partial es verdadero, indica qué información falta. ' +
       'Propón hasta tres tareas por prioridad y fecha. Para cada una confirma el proyecto, folio, revision y workVersion con qa_get_work_context. ' +
-      'Si la tarea sigue lista, resume el avance, las referencias técnicas y el siguiente paso. Incluye el enlace al editor de QA. ' +
+      'Si la tarea sigue lista, resume el avance, el encargo para la IA, las referencias técnicas y el siguiente paso. Incluye el enlace al editor de QA. ' +
       'Solicita el objetivo y los criterios de aceptación al equipo. No inventes requisitos ni modifiques nada.';
   };
   scope.onchange = render;
@@ -247,6 +252,13 @@ function safeBriefPath(path) {
 // Separate sheet and form so typed drafts never enter the assignment, ticket or Issue payload.
 function implementationDraft(panel, p, t) {
   const implement = forImplementation(t, p);
+  const instruction = !implement
+    ? 'La tarea está en revisión. Compara el trabajo existente con los criterios y describe qué falta comprobar. No edites archivos.'
+    : t.assistantMode === 'investigate'
+      ? 'Investiga el problema. Explica la causa probable, cómo reproducirlo y las pruebas que propones. No edites archivos.'
+      : t.assistantMode === 'review'
+        ? 'Revisa el trabajo contra los criterios, indica riesgos y pruebas pendientes. No edites archivos.'
+        : 'Reproduce el problema, implementa el cambio y ejecuta las pruebas aplicables. Si afecta la interfaz, comprueba escritorio y móvil. Informa qué archivos cambiaste, resultados y límites.';
   const query =
     'Consulta qa_get_work_context con ' +
     JSON.stringify({ project: p.id, id: t.id, revision: t.revision, workVersion: t.workVersion });
@@ -399,6 +411,13 @@ function implementationDraft(panel, p, t) {
         '. Verifica la revisión ' +
         t.revision +
         ', el proyecto activo y las referencias. Si falta acceso o la tarea cambió, detente y consulta al equipo.',
+      implement && 'Si implementationReady no es verdadero, detente y consulta al equipo.',
+      t.assistant &&
+        'IA asignada · ' +
+          t.assistant +
+          ' · ' +
+          assistantModes[t.assistantMode] +
+          '. Si el asistente o el encargo no coinciden, consulta al equipo antes de continuar.',
       p.repos.length
         ? 'Trabaja solo en el repositorio ' +
           target.value +
@@ -411,9 +430,7 @@ function implementationDraft(panel, p, t) {
       section('Criterios de aceptación', text(criteria)),
       section('Pruebas adicionales', text(tests)),
       'Lee las instrucciones del repositorio. Propón un plan con los archivos a revisar y una prueba para cada criterio.',
-      implement
-        ? 'Si implementationReady no es verdadero, detente y consulta al equipo. Reproduce el problema, implementa el cambio y ejecuta las pruebas aplicables. Si afecta la interfaz, comprueba escritorio y móvil. Informa qué archivos cambiaste, resultados y límites.'
-        : 'La tarea está en revisión. Compara el trabajo existente con los criterios y describe qué falta comprobar. No edites archivos.',
+      instruction,
       'Conserva los cambios locales existentes. No publiques, envíes mensajes, despliegues ni modifiques QA o GitHub.',
     ]
       .filter(Boolean)
@@ -950,8 +967,34 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
       'op-muted',
     ),
     group('work-pair', field('Fecha de compromiso', due), field('Prioridad interna', priority)),
-    el('h3', 'GitHub'),
   );
+  const eligible = forImplementation(t, p);
+  const assistant = select('assistant', [['', 'Sin IA'], ...assistants], t.assistant || '');
+  const mode = select('assistantMode', Object.entries(assistantModes), t.assistantMode || 'investigate');
+  if (eligible || t.assistant) {
+    if (!eligible)
+      for (const option of assistant.options)
+        option.disabled = !!option.value && option.value !== t.assistant;
+    const update = () => {
+      mode.disabled = !eligible || !assistant.value;
+    };
+    assistant.onchange = update;
+    update();
+    body.append(
+      group(
+        'work-ai-assignment',
+        group('work-pair', field('Asignar a una IA', assistant), field('Encargo', mode)),
+        el(
+          'p',
+          eligible
+            ? 'Pide a la IA conectada que consulte sus tareas. La asignación no modifica los permisos ni ejecuta cambios.'
+            : 'La tarea ya no está disponible para implementar. Puedes conservar o retirar la asignación.',
+          'op-muted',
+        ),
+      ),
+    );
+  }
+  body.append(el('h3', 'GitHub'));
   const issue = input('issue', 'url', t.issue, 'https://github.com/…/issues/123');
   const pr = input('pr', 'url', t.pr, 'https://github.com/…/pull/456');
   const key = { project: p.id, id: t.id, revision: t.revision, workVersion: t.workVersion };
@@ -1165,6 +1208,9 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
       issue: issue.value.trim(),
       pr: pr.value.trim(),
     };
+    const assistantMode = assistant.value ? mode.value : '';
+    if (assistant.value !== (t.assistant || '') || assistantMode !== (t.assistantMode || ''))
+      Object.assign(fields, { assistant: assistant.value, assistantMode });
     const person = people.get(aliasKey(fields.assignee));
     if (person?.active === false && aliasKey(fields.assignee) !== aliasKey(t.assignee))
       return error('Ese colaborador está en pausa. Elige una persona activa.');
@@ -1211,6 +1257,8 @@ function workRow({ p, t, observed }, edit, state, person, mark, prepare) {
   );
   const assigned = group('work-cell', el('span', 'Responsable', 'work-key'), owner);
   if (person) assigned.append(el('span', person.alias + (person.active ? '' : ' · En pausa'), 'op-muted'));
+  if (t.assistant)
+    assigned.append(el('span', t.assistant + ' · ' + assistantModes[t.assistantMode], 'work-ai-label'));
   const priority = el(
     'span',
     priorities[t.priority] || 'Sin priorizar',
@@ -1320,6 +1368,8 @@ export function mountWork({
           t.id,
           t.context,
           t.assignee,
+          t.assistant,
+          assistantModes[t.assistantMode],
           people.get(aliasKey(t.assignee))?.name,
           t.issue,
           t.pr,
@@ -1333,6 +1383,7 @@ export function mountWork({
     query: '',
     priority: '',
     assignee: '',
+    assistant: '',
     github: '',
     order: 'due',
     offset: 0,
@@ -1403,6 +1454,7 @@ export function mountWork({
   nav.append(
     link('← Todos los proyectos', path, 'op-link'),
     link('Notificaciones', path + '#notifications', 'op-link'),
+    link('Entregas', path + '#deliveries', 'op-link'),
   );
   const title = el('h1', 'Mi trabajo');
   title.id = 'work-title';
@@ -1619,6 +1671,7 @@ export function mountWork({
       }),
     ]),
   );
+  filter('Asistente IA', select('assistant', [['', 'Todos'], ['unassigned', 'Sin IA'], ...assistants]));
   filter(
     'Prioridad',
     select('priority', [['', 'Todas'], ...Object.entries(priorities), ['none', 'Sin priorizar']]),
@@ -1684,7 +1737,7 @@ export function mountWork({
     'work-implementation-help',
     el(
       'p',
-      'Tareas nuevas y en curso de proyectos activos. Prepara una tarea para compartirla o pide un plan de trabajo a tu asistente.',
+      'En Editar puedes asignar una IA para investigar, implementar o revisar. Prepara la tarea para compartirla o pide un plan a tu asistente.',
       'op-muted',
     ),
     planningPrompt(),
@@ -1725,14 +1778,21 @@ export function mountWork({
     noticeButton.textContent = f.view === 'unread' ? 'Volver a pendientes' : 'Ver avisos';
     noticeButton.setAttribute('aria-pressed', String(f.view === 'unread'));
     const term = normalize(f.query);
-    const count = [term, f.project, f.priority, f.github, f.assignee, f.order !== defaults.order].filter(
-      Boolean,
-    ).length;
+    const count = [
+      term,
+      f.project,
+      f.priority,
+      f.github,
+      f.assignee,
+      f.assistant,
+      f.order !== defaults.order,
+    ].filter(Boolean).length;
     expand.textContent = 'Filtros y orden' + (count ? ' · ' + count : '');
     const matches = rows.filter(
       ({ p, t, search, observed }) =>
         (!f.project || p.id === f.project) &&
         (!f.assignee || aliasKey(t.assignee) === aliasKey(f.assignee)) &&
+        (!f.assistant || (t.assistant || 'unassigned') === f.assistant) &&
         (!f.priority || (t.priority || 'none') === f.priority) &&
         (!f.github || git[f.github](t, observed)) &&
         (!term || search.includes(term)),

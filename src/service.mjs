@@ -21,6 +21,7 @@ import { discover } from './discovery.mjs';
 import { checkTesting, testingMode } from './testing-check.mjs';
 import { applicationReleases } from './application-releases.mjs';
 import { releaseDraft, eligibleDraft } from './release-draft.mjs';
+import { deliveryAction, deliveryPaths, reserved } from './deliveries.mjs';
 import { REGISTRY, rootPk, configure, compiled, publicLanding } from './landings.mjs';
 import { lookupClient, changeClient, publicClients } from './clients.mjs';
 import { hash, nonce, ensure, exact, denied, parseBody, Refusal } from './validation.mjs';
@@ -169,12 +170,20 @@ export function createService({
       if (read) ensure(portalHome ? !query : params.size === 1 && params.has('project'));
       const followup = registry?.followup === true;
       const largeReport = followup && (path === '/api/report' || path === '/api/update');
+      const deliveryRequest = testing && deliveryPaths.has(path);
       const body = read
         ? { project: params.get('project') }
         : parseBody(
             raw,
-            path === '/api/configure' ? 120000 : largeReport ? 340000 : 12288,
+            path === '/api/configure'
+              ? 120000
+              : largeReport
+                ? 340000
+                : deliveryRequest && path === '/api/delivery-prepare'
+                  ? 80000
+                  : 12288,
             (portal && path === '/api/read') || path === '/api/team-read',
+            deliveryRequest,
           );
       if (largeReport && !Object.hasOwn(body, path === '/api/report' ? 'screenshot' : 'afterScreenshot'))
         ensure(Buffer.byteLength(raw) <= 12288, 'El reporte es demasiado largo.', 413);
@@ -445,6 +454,7 @@ export function createService({
         if (releases) return json({ releases: projects, registryVersion: registry.version });
         for (const row of projects)
           if (row.endsAt !== null && row.endsAt <= timestamp) {
+            delete row.deliveries;
             row.tickets = [];
             row.round = null;
           }
@@ -709,8 +719,17 @@ export function createService({
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
       const checkContext = { ...ctx, getGitHub, githubFetch, readPage, releaseFetch };
       const human = testing && operator && !portal && !session.connector && !session.invitation;
+      if (deliveryRequest) {
+        ensure(human && manager && site.enabled, denied, 403);
+        return json(await deliveryAction(ctx, current, board.list(true), path.slice(5), input));
+      }
       if (path === '/api/release-draft') {
         ensure(human && manager && site.enabled, denied, 403);
+        ensure(
+          !reserved(current, input),
+          'Este folio ya forma parte de una entrega. Abre Entregas para continuar.',
+          409,
+        );
         await store.limit('RELEASE-DRAFT#' + who, 30);
         return json(releaseDraft(input, board.list(true), site, current));
       }
@@ -873,7 +892,7 @@ export function createService({
           const aliases = new Map(roster?.clients.map((c) => [hash(pk + '#' + c.sub), c.alias]));
           for (const t of tickets) {
             const plan = current.work?.[t.id];
-            if (human && site.enabled && eligibleDraft(t)) t.releaseDraft = true;
+            if (human && site.enabled && eligibleDraft(t) && !reserved(current, t)) t.releaseDraft = true;
             if (plan && (plan.priority || plan.due || plan.issue || plan.pr)) {
               t.plan = {
                 due: plan.due,

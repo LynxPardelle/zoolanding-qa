@@ -43,13 +43,14 @@ function publicText(value, max) {
 // The authenticated web editor accepts one change per line. Reuse the adapter
 // text policy without providing any transport or credentials to the browser.
 export function releaseCopy({ title, summary, changes }) {
-  if (!Array.isArray(changes) || changes.length !== 1) throw Error();
+  if (!Array.isArray(changes) || changes.length < 1 || changes.length > 30) throw Error();
   const body = {
     title: publicText(title, 160),
     summary: publicText(summary, 5000),
-    changes: [publicText(changes[0], 700)],
+    changes: changes.map((line) => publicText(line, 700)),
   };
   if (
+    body.changes.join('\n').length > 16000 ||
     [body.title, ...body.changes].some((s) => /[\n\u2028\u2029]/u.test(s)) ||
     [body.title, body.summary, ...body.changes].some(
       (s) =>

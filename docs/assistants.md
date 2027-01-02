@@ -47,6 +47,12 @@ In [Mi trabajo](work.md), choose **Para implementar**. The default order is inte
 - Each row in `tasks` includes a direct editor link, repository slots, progress and version numbers. Before editing, call `qa_get_work_context` with the exact `project`, `id`, `revision` and `workVersion`. The two version fields must be supplied together. A stale ticket or changed work plan requires a fresh review. Without both versions the original context lookup remains available for status inquiries.
 - Stop if the task is unavailable, `implementationReady` is false, the intended repository changed or the shared objective is unclear. The assistant may propose a plan and tests but the inbox never provides authority to change the board, claim work, open a pull request, message a client or start a deployment.
 
+## Find tasks assigned to the connected assistant
+
+Ask the assistant to call `qa_list_implementation` with `{"assistant":"current"}`. QA derives the provider from its active OAuth grant. This selects tasks for that provider across the manager's available projects. To see only the manager's own work include `"assignment":"mine"`. Without the provider filter, the existing team view includes all eligible tasks. An explicit `assistant` filter accepts `Claude`, `ChatGPT`, `Gemini`, `Gemini CLI` or `unassigned`. The human and assistant filters are independent.
+
+Assigned tasks also include the provider and `assistantMode` in the list and `qa_get_work_context`. For `investigate` or `review`, return findings and tests without changing files. For `implement`, confirm the approved brief, destination and current task versions with the team before making local changes. If the assignment has changed, stop and refresh. An assignment is a filter on existing access. It does not grant additional access, link accounts, start a model, send the brief or change the ticket automatically.
+
 ## Prepare an implementation task
 
 1. In **Para implementar**, choose **Preparar tarea** on an eligible row. Alternatively, open the task editor, save any pending edits, expand **Instrucciones para IA** and choose **Preparar implementación**. Resolve an uncertain Issue publication before preparing the task.

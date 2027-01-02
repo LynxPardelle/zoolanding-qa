@@ -21,13 +21,21 @@ export function exact(value, fields) {
 export const nonce = () => randomBytes(32).toString('hex');
 export const hash = (value) => createHash('sha256').update(value).digest('hex');
 export const denied = 'Acceso no disponible. Revisa tu sesión y el proyecto.';
-export function parseBody(raw, limit = 12288, allowRead = false) {
+export function parseBody(raw, limit = 12288, allowRead = false, delivery = false) {
   ensure(typeof raw === 'string' && Buffer.byteLength(raw) <= limit, 'El reporte es demasiado largo.', 413);
   try {
     const obj = JSON.parse(raw);
-    const names = new Set();
+    const objects = [];
     visit(raw, {
+      onObjectBegin() {
+        if (objects.length >= (delivery ? 2 : 1)) throw Error();
+        objects.push(new Set());
+      },
+      onObjectEnd() {
+        objects.pop();
+      },
       onObjectProperty(name) {
+        const names = objects.at(-1);
         if (names.has(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) throw Error();
         names.add(name);
       },
@@ -40,7 +48,10 @@ export function parseBody(raw, limit = 12288, allowRead = false) {
           ([key, v]) =>
             typeof v === 'string' ||
             typeof v === 'number' ||
-            (allowRead && key === 'read' && typeof v === 'boolean'),
+            (allowRead && key === 'read' && typeof v === 'boolean') ||
+            (delivery &&
+              ((['refs', 'changes'].includes(key) && Array.isArray(v)) ||
+                (key === 'receipt' && v && typeof v === 'object' && !Array.isArray(v)))),
         ),
     );
     return obj;

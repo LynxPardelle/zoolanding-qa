@@ -4,12 +4,11 @@ import { REGISTRY, rootPk, compiled } from './landings.mjs';
 import { permanentAdmin } from './administrator.mjs';
 import { markTeam } from './team.mjs';
 import { overview } from './overview.mjs';
-import { workIdentity } from './work.mjs';
+import { workIdentity, workAssistants as providers } from './work.mjs';
 import { teamMcp } from './integrations/team-mcp.mjs';
 
 const now = () => Math.floor(Date.now() / 1000);
 const scopes = ['qa.read', 'qa.manage', 'offline_access'];
-const providers = ['Claude', 'ChatGPT', 'Gemini', 'Gemini CLI'];
 const methods = ['none', 'client_secret_post', 'client_secret_basic'];
 const linkKey = (sub, provider) => ({ pk: 'CONNECT#' + hash(sub), sk: provider });
 const ref = (sk, key) => ({ pk: 'MCP#' + hash(key), sk });
@@ -319,7 +318,7 @@ async function invoke(deps, raw, headers) {
   const auth = /^Bearer ([a-f0-9]{64})$/i.exec(headers.authorization ?? '');
   ensure(auth, denied, 401);
   const session = await store.get(ref('ACCESS', auth[1]));
-  const { grant } = await validateGrant(deps, session);
+  const { grant, link } = await validateGrant(deps, session);
   ensure(session.allowed.includes('qa.read'), denied, 401);
   const canWrite = session.allowed.includes('qa.manage');
   await store.limit('MCP#USER#' + hash(session.sub), 90);
@@ -390,6 +389,7 @@ async function invoke(deps, raw, headers) {
     snapshot,
     mark,
     prepare,
+    provider: link.sk,
     me: workIdentity(session, now()).me,
   });
 }

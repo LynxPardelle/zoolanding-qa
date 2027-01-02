@@ -263,15 +263,38 @@ export function boardTransaction(TableName, record, session, member, event, regi
         Item: {
           pk,
           sk:
-            event.workVersion === undefined
-              ? 'EVENT#' + event.ticket + '#' + event.revision
-              : 'WORK#' + event.ticket + '#' + event.workVersion,
+            event.deliveryId !== undefined
+              ? 'DELIVERY#' + event.deliveryId + '#' + (version + 1)
+              : event.workVersion === undefined
+                ? 'EVENT#' + event.ticket + '#' + event.revision
+                : 'WORK#' + event.ticket + '#' + event.workVersion,
           ...event,
         },
         ...insert,
       },
     },
   ];
+  // Claim an external release exactly once across projects, in the same write
+  // as its first link. Store only a digest and expire it with the QA board.
+  if (event.releaseClaim !== undefined) {
+    ensure(
+      session.manager &&
+        session.role === 'operator' &&
+        event.action === 'delivery-sync' &&
+        event.deliveryId &&
+        ttl &&
+        /^[a-f0-9]{64}$/.test(event.releaseClaim),
+    );
+    items.push({
+      Put: {
+        TableName,
+        Item: { pk: 'QA-RELEASE#' + event.releaseClaim, sk: 'LINK', ttl },
+        ConditionExpression: 'attribute_not_exists(pk) OR #t <= :now',
+        ExpressionAttributeNames: { '#t': 'ttl' },
+        ExpressionAttributeValues: { ':now': now },
+      },
+    });
+  }
   if (ttl !== undefined) {
     if (!Number.isSafeInteger(ttl) || ttl <= now || ttl !== event.ttl)
       throw new Refusal(

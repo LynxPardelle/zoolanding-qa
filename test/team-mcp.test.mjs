@@ -302,6 +302,42 @@ test('work context rejects unscoped input, unavailable boards and untrusted meta
     await fails([{ ...p, tickets: [{ ...ticket, ...patch }] }]);
 });
 
+test('implementation inbox routes by validated assistant independently of the human alias', async () => {
+  const site = workFixture();
+  const ready = {
+    ...site.tickets[0],
+    prState: 'draft',
+    developmentState: 'development',
+    deployment: undefined,
+  };
+  site.tickets = [
+    { ...ready, assistant: 'Claude', assistantMode: 'review' },
+    { ...ready, id: 'QA-002', assignee: '', assistant: 'Gemini CLI', assistantMode: 'investigate' },
+    { ...ready, id: 'QA-003', assignee: '' },
+  ];
+  const options = { me: ready.assignee, snapshot: async () => [site] };
+  const { call, calls } = harness({ ...options, provider: 'Claude' });
+  const query = async (args) => data(await call('qa_list_implementation', args));
+  const result = await query({ assistant: 'current', assignment: 'mine' });
+  assert.equal(result.total, 1);
+  assert.equal(result.tasks[0].assistantMode, 'review');
+  assert.equal(result.tasks[0].assistant, 'Claude');
+  assert.equal((await query({ assistant: 'Gemini CLI' })).tasks[0].id, 'QA-002');
+  assert.equal((await query({ assistant: 'Gemini' })).total, 0);
+  assert.equal((await query({ assistant: 'unassigned' })).tasks[0].id, 'QA-003');
+  assert.equal((await query({ assignment: 'unassigned' })).total, 2);
+  assert.equal((await query({})).total, 3);
+  assert.equal(data(await call('qa_get_work_context', { ...first, workVersion: 4 })).assistantMode, 'review');
+  assert.equal((await call('qa_list_implementation', { assistant: 'unknown' })).isError, true);
+  assert.equal(
+    (await harness(options).call('qa_list_implementation', { assistant: 'current' })).isError,
+    true,
+  );
+  site.tickets[0].assistantMode = 'Private text';
+  assert.equal((await call('qa_get_work_context', { ...first, workVersion: 4 })).isError, true);
+  assert.deepEqual(calls, []);
+});
+
 test('implementation inbox is ordered, read only and excludes paused, waiting, review and completed work', async () => {
   const a = workFixture();
   const ready = {
