@@ -17,6 +17,63 @@ const current = (row, session) =>
   !!row && row.sub === session.sub && row.grantVersion === session.grantVersion && row.ttl > now();
 const proof = (id, code) => Buffer.from(hash(id + ':' + code), 'hex');
 
+// Reuse the single per-author subscription. The portal already proved this
+// mailbox at login. A new binding never inherits consent from an old one.
+export async function portalAlerts({ store, session, pk, who, grant, registry, window }, input) {
+  ensure(
+    session.role === 'reporter' && session.portal?.binding && !session.manager && registry.followup === true,
+    denied,
+    403,
+  );
+  const [key, challenge] = keys(pk, who);
+  const prior = await store.get(key);
+  const { binding, address } = session.portal;
+  const active = !!(
+    current(prior, session) &&
+    (!prior.binding || prior.binding === binding) &&
+    addressKey(prior.email).pk === address
+  );
+  if (!input) return { active, ...(active && prior.unconfirmed && { unconfirmed: true }) };
+  const enable = input.action === 'enable';
+  ensure(enable || input.action === 'disable');
+  exact(input, enable ? ['action', 'email'] : ['action']);
+  if (enable) ensure(addressKey(input.email).pk === address, 'Usa el correo de esta sesión.');
+  else ensure(active, denied, 409);
+  await store.limit('ALERT#' + who, 20);
+  const pending = await store.get(challenge);
+  const ttl = Math.min(session.portal.ttl, window?.endsAt ?? Infinity, now() + 2592000);
+  ensure(ttl > now() + 60 || !enable, 'El acceso está por terminar.', 409);
+  const item = enable
+    ? {
+        ...key,
+        sub: session.sub,
+        grantVersion: session.grantVersion,
+        binding,
+        email: input.email,
+        ttl,
+        version: randomUUID(),
+      }
+    : undefined;
+  await store.preferences({
+    session,
+    grant,
+    pk,
+    window,
+    version: registry.version,
+    changes: [
+      { key, prior: prior?.version, item },
+      { key: challenge, prior: pending?.version },
+    ],
+    event: {
+      actor: who,
+      action: enable ? 'portal-alerts-on' : 'portal-alerts-off',
+      at: new Date().toISOString(),
+      ttl: now() + 2592000,
+    },
+  });
+  return { active: enable };
+}
+
 export async function preferences(ctx, input) {
   const { store, session, grant, registry, window, pk, who, member, site, notify, source, auth } = ctx;
   const manager = session.manager === true;
@@ -27,7 +84,17 @@ export async function preferences(ctx, input) {
   const [active, pending] = await Promise.all([store.get(address), store.get(challenge)]);
   const canConfirm = current(pending, session) && pending.attempts < 5;
   if (!input) {
-    const enabled = manager ? !!(await recipientGrant(ctx, active, 'team')) : current(active, session);
+    let enabled = manager ? !!(await recipientGrant(ctx, active, 'team')) : current(active, session);
+    if (enabled && !manager && active.binding) {
+      const directory = registry.clientPortal === true && (await store.get(addressKey(active.email)));
+      enabled = !!(
+        directory?.ttl > now() &&
+        directory.links?.some(
+          (link) =>
+            link.project === site.id && link.binding === active.binding && validLink(link, member, now()),
+        )
+      );
+    }
     return {
       scope,
       active: enabled,
@@ -166,7 +233,7 @@ export async function deliver(ctx, { action, id, status, owner, priorStatus, rev
           store.get(REGISTRY),
           store.get({ pk, sk: 'PILOT_WINDOW' }),
           approval && store.get({ pk, sk: 'BOARD' }),
-          approval && registry.clientPortal === true && store.get(addressKey(first.email)),
+          (approval || first.binding) && registry.clientPortal === true && store.get(addressKey(first.email)),
         ]);
         const member = await recipientGrant(ctx, latest, recipient);
         if (
@@ -188,11 +255,19 @@ export async function deliver(ctx, { action, id, status, owner, priorStatus, rev
           return;
         }
         const linked =
-          approval &&
           config.clientPortal === true &&
           directory?.ttl > now() &&
           Array.isArray(directory.links) &&
-          directory.links.some((link) => link?.project === site.id && validLink(link, member, now()));
+          directory.links.some(
+            (link) =>
+              link?.project === site.id &&
+              (!latest.binding || link.binding === latest.binding) &&
+              validLink(link, member, now()),
+          );
+        if (latest.binding && !linked) {
+          unconfirmed = undefined;
+          return;
+        }
         await notify({
           kind,
           scope,
@@ -201,7 +276,8 @@ export async function deliver(ctx, { action, id, status, owner, priorStatus, rev
           project: site.id,
           id,
           status,
-          ...(linked && { reviewRevision: revision }),
+          ...(linked && approval && { reviewRevision: revision }),
+          ...(linked && latest.binding && { portalAlert: true }),
         });
         unconfirmed = false;
         return 'sent';

@@ -2215,6 +2215,61 @@ test('portal intake honors the current round and fences loss of access through t
   assert.equal((await list(manager)).length, 1);
 });
 
+test('portal instant alerts are opt-in, scoped to the verified mailbox and independent of reminders', async () => {
+  const { manager, call, client, post, link, unlink, enter, email, sent, state } = await portalFixture();
+  const access = await call('clients', manager, create);
+  const reporter = await client(access);
+  const { id } = await post(reporter);
+  await link(manager, access.id, 1);
+  const portal = await enter();
+  const change = (fields, code = 200, user = portal) => call('portal-alerts', user, fields, { code });
+  const enable = { action: 'enable', email };
+  const before = sent.length;
+  const initial = await state(portal);
+  assert.deepEqual(initial.instantAlerts, { active: false });
+  assert.equal(initial.reminders, undefined);
+  await change({ ...enable, email: 'elsewhere@example.test' }, 400);
+  await change(enable, 401, manager);
+  await change(enable, 403, { ...portal, csrf: manager.csrf });
+  await change({ ...enable, project: 'missing' }, 403);
+  assert.deepEqual(await change(enable), { active: true });
+  assert.deepEqual((await state(portal)).instantAlerts, { active: true });
+  assert.equal(sent.length, before);
+  await call('update', manager, { ...internal, id, revision: 1, status: 'doing' });
+  assert.ok(sent.at(-1).portalAlert);
+  assert.equal(sent.at(-1).reviewRevision, undefined);
+  await change({ action: 'disable' });
+  await call('update', manager, { ...internal, id, revision: 2, status: 'verify' });
+  assert.equal(sent.length, before + 1);
+  await change(enable);
+  const proposalResult = await call('update', manager, {
+    ...internal,
+    id,
+    status: 'awaiting',
+    summary: proposal,
+    revision: 3,
+  });
+  assert.equal(proposalResult.delivery, 'sent');
+  assert.equal(sent.length, before + 2);
+  const notice = sent.at(-1);
+  assert.equal(notice.email, email);
+  assert.equal(notice.reviewRevision, 4);
+  const body = noticeMessage('https://qa-test.example.test', notice).Content.Simple.Body;
+  assert.ok(body.Html.Data.includes('/portal#review=' + project + '/' + id + '/4'));
+  assert.ok(!JSON.stringify(body).includes(proposal));
+  await unlink(manager, access.id, 2);
+  assert.equal((await call('state', reporter)).alerts.active, false);
+  await call('update', manager, { ...internal, id, revision: 4, status: 'doing' });
+  assert.equal(sent.length, before + 2);
+  await link(manager, access.id, 3);
+  const second = await enter();
+  assert.deepEqual((await state(second)).instantAlerts, { active: false });
+  assert.ok(!JSON.stringify(await state(second)).includes(email));
+  const count = sent.length;
+  await call('update', manager, { ...internal, id, revision: 5, status: 'verify' });
+  assert.equal(sent.length, count);
+});
+
 test('portal reminder consent is project-bound and withdrawn on unlink, including in-flight dispatch', async () => {
   const { runReminders, slotFor } = await import('../src/reminders.mjs');
   const { reminderTransaction } = await import('../src/aws.mjs');

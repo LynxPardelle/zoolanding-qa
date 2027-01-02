@@ -11,7 +11,7 @@ import { reminderEnabled, reminderSettings } from './reminders.mjs';
 import { requestPortal, confirmPortal, validLink } from './portal-auth.mjs';
 import { portalContext, portalList, linkPortal, removeBinding } from './portal.mjs';
 import { overview } from './overview.mjs';
-import { preferences, deliver } from './alerts.mjs';
+import { preferences, deliver, portalAlerts } from './alerts.mjs';
 import { sanitizeShot } from './screenshot.mjs';
 import { changeRound, roundView, intakeRound, writable } from './rounds.mjs';
 import { Board } from './board.mjs';
@@ -123,6 +123,7 @@ export function createService({
           ['/api/portal-state', '/api/state'],
           ['/api/portal-report', '/api/report'],
           ['/api/portal-reminders', '/api/reminders'],
+          ['/api/portal-alerts', '/api/instant-alerts'],
           ['/api/portal-read', '/api/read'],
           ['/api/portal-answer', '/api/answer'],
           ['/api/portal-decision', '/api/decision'],
@@ -784,6 +785,10 @@ export function createService({
         ensure(portal && reminderEnabled(registry), denied, 403);
         return json(await reminderSettings(ctx, input));
       }
+      if (path === '/api/instant-alerts') {
+        ensure(portal && followup, denied, 403);
+        return json(await portalAlerts(ctx, input));
+      }
       if (path === '/api/alerts') {
         ensure(alerts, denied, 403);
         await store.limit('ALERT#' + who, 20);
@@ -833,6 +838,7 @@ export function createService({
       }
       if (read) {
         const reminders = portal && reminderEnabled(registry) ? await reminderSettings(ctx) : null;
+        const instantAlerts = portal && followup ? await portalAlerts(ctx) : null;
         if (portal) await context.recheck(Math.min(current.ttl ?? Infinity, member.ttl), grant, project);
         const tickets = board.list(operator).filter((t) => operator || mine(t));
         if (human && site?.enabled)
@@ -898,6 +904,7 @@ export function createService({
           ...(followup && { screenshots: true }),
           ...(followup && rounds && { comparison: true }),
           ...(reminders && { reminders }),
+          ...(instantAlerts && { instantAlerts }),
           ...(alerts && (!window || window.endsAt > now()) && { alerts: await preferences(ctx) }),
           title: cat.title,
           pages: pages.filter((p) => operator || p.id !== 'intake'),

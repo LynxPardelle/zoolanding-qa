@@ -658,7 +658,7 @@ function showProject() {
     );
   }
   workspace.replaceChildren(toolbar, heading, el('p', access.domain, 'fine'), selectors);
-  if (detail.reminders) {
+  if (detail.instantAlerts || detail.reminders) {
     const root = el('div');
     root.id = 'reminder-settings';
     const owner = detail;
@@ -668,7 +668,7 @@ function showProject() {
         if (root.isConnected && detail === owner) mountReminders(root, owner, api, run);
       })
       .catch(() => {
-        root.textContent = 'No pudimos cargar las preferencias de recordatorios. Pulsa Actualizar.';
+        root.textContent = 'No pudimos cargar las preferencias de correo. Pulsa Actualizar.';
       });
   }
   const ticket = tickets.find((t) => t.id === selected);
