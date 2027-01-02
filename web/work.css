@@ -376,6 +376,7 @@
   .work-git {
     grid-column: 1/5;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: start;
     gap: 8px;
@@ -840,6 +841,52 @@
 .work-recovery {
   background: #fff2df;
   color: #804812;
+}
+.work-deploy {
+  color: var(--quiet);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 3px solid currentColor;
+}
+.work-deploy.success {
+  color: #07604a;
+}
+.work-deploy.pending {
+  color: #805006;
+}
+.work-deploy.failure {
+  color: #9c341f;
+}
+.work-assistant {
+  background: #eff6f4;
+  border-radius: 10px;
+  padding-inline: 12px;
+  min-width: 0;
+}
+.work-assistant summary {
+  padding-block: 11px;
+  color: var(--green);
+  font-weight: 650;
+  font-size: 15px;
+  cursor: pointer;
+}
+.work-assistant[open] {
+  padding-bottom: 12px;
+}
+.work-assistant .work-prompt {
+  background: white;
+  font-size: 14px;
+  padding: 12px;
+  border-radius: 6px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.work-assistant [role='status']:not(:empty) {
+  margin-top: 8px;
 }
 .work-destination,
 .work-recovery,

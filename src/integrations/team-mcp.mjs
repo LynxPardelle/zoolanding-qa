@@ -1,6 +1,7 @@
 // Stateless JSON-RPC over Streamable HTTP. The caller verifies the audience,
 // grant, scopes, HTTP method, origin and media types before invoking this module.
 import { visit } from 'jsonc-parser';
+import { githubReference } from './github.mjs';
 
 const modern = '2026-07-28';
 const legacy = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -8,7 +9,7 @@ const supported = [modern, ...legacy];
 const serverInfo = { name: 'zooberiah-qa', version: '1.0.0', title: 'ZooBeriah QA · Equipo' };
 const capabilities = { tools: {} };
 const instructions =
-  'Consulta pendientes por proyecto y folio. Usa la revisión actual. No infieras contenido privado. El equipo confirma los cambios de estado en el tablero.';
+  'Consulta pendientes por proyecto y folio. Usa qa_get_work_context para el avance técnico. No infieras contenido privado, despliegues ni aprobaciones. El equipo confirma los cambios de estado en el tablero.';
 const statuses = ['new', 'doing', 'blocked', 'verify', 'awaiting', 'done'];
 const impacts = ['high', 'medium', 'low'];
 const activities = [
@@ -65,6 +66,13 @@ const tools = [
     },
   },
   {
+    name: 'qa_get_work_context',
+    description:
+      'Consulta una tarea por proyecto y folio. Devuelve prioridad, fecha, avance técnico y último despliegue registrado por GitHub si existe. Los repositorios se identifican por su posición en QA. No consulta GitHub en vivo ni ejecuta cambios.',
+    properties: { project, id },
+    requireAll: true,
+  },
+  {
     name: 'qa_mark_read',
     description:
       'Marca como leída o sin leer una notificación de la cuenta vinculada solo si sigue vigente esa revisión. No cambia el estado del reporte.',
@@ -81,14 +89,14 @@ const tools = [
   },
 ];
 
-function describe({ name, description, properties, manage, mutation }) {
+function describe({ name, description, properties, manage, mutation, requireAll }) {
   return {
     name,
     description,
     inputSchema: {
       type: 'object',
       properties,
-      required: manage ? Object.keys(properties) : [],
+      required: manage || requireAll ? Object.keys(properties) : [],
       additionalProperties: false,
     },
     _meta: { securitySchemes: [{ type: 'oauth2', scopes: manage ? ['qa.read', 'qa.manage'] : ['qa.read'] }] },
@@ -110,10 +118,10 @@ const matches = (x, schema) => {
   );
 };
 
-function validArguments({ properties, manage }, args) {
+function validArguments({ properties, manage, requireAll }, args) {
   return (
     record(args) &&
-    (!manage || Object.keys(args).length === Object.keys(properties).length) &&
+    ((!manage && !requireAll) || Object.keys(args).length === Object.keys(properties).length) &&
     Object.entries(args).every(
       ([key, value]) => Object.hasOwn(properties, key) && matches(value, properties[key]),
     )
@@ -255,6 +263,91 @@ function list(result, args, key) {
   };
 }
 
+const instant = (value) =>
+  typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+
+function deploymentOf(value) {
+  if (value == null) return null;
+  const { environment, state, checkedAt } = value;
+  if (
+    !['development', 'testing', 'production'].includes(environment) ||
+    !['success', 'failure', 'pending'].includes(state) ||
+    !instant(checkedAt)
+  )
+    throw Error();
+  return { environment, state, checkedAt };
+}
+
+function nextStep(t, enabled, deployment) {
+  if (!enabled) return 'Proyecto en pausa. Consulta al equipo antes de continuar.';
+  if (t.status === 'done') return 'Tarea cerrada. Consulta el historial en QA.';
+  if (t.status === 'awaiting' || t.waiting) return 'Espera la respuesta del cliente en QA.';
+  if (t.status === 'blocked') return 'Revisa el bloqueo con el equipo en QA.';
+  if (t.issuePending) return 'Revisa la publicación pendiente en QA antes de crear otro Issue.';
+  if (deployment?.state === 'failure') return 'Revisa el fallo del despliegue con el equipo.';
+  if (deployment?.state === 'pending') return 'Espera el resultado del despliegue.';
+  if (deployment?.state === 'success')
+    return 'Comprueba el cambio en el ambiente indicado. La aprobación sigue en QA.';
+  if (t.prState === 'merged') return 'Confirma el despliegue antes de validar el cambio.';
+  if (t.developmentState === 'attention') return 'Revisa en QA el cierre sin integración confirmada.';
+  if (t.pr) return 'Revisa el PR vinculado con el equipo.';
+  if (t.issue) return 'Confirma el repositorio en QA y vincula el PR al Issue.';
+  return 'Revisa la tarea en QA antes de preparar un Issue.';
+}
+
+// Never pass the full dashboard, repository names, URLs or free-form strings to a model.
+function workContext(rows, { project, id }, origin) {
+  const p = rows[0];
+  if (
+    rows.length !== 1 ||
+    p?.id !== project ||
+    p.unreadable ||
+    typeof p.enabled !== 'boolean' ||
+    !Number.isSafeInteger(p.endsAt) ||
+    p.endsAt <= Math.floor(Date.now() / 1000)
+  )
+    return failed(stale);
+  const matchesId = p.tickets.filter((ticket) => ticket.id === id);
+  if (matchesId.length !== 1) return failed(stale);
+  const [t] = matchesId;
+  if (
+    !matches(t.revision, revision) ||
+    !statuses.includes(t.status) ||
+    !['', ...impacts].includes(t.priority) ||
+    !(
+      t.due === '' ||
+      (typeof t.due === 'string' && /^[1-9]\d{3}-\d\d-\d\d$/.test(t.due) && instant(t.due + 'T00:00:00.000Z'))
+    ) ||
+    !(t.checkedAt === '' || instant(t.checkedAt)) ||
+    !['', 'todo', 'development', 'review', 'validation', 'attention'].includes(t.developmentState ?? '') ||
+    !['', 'open', 'closed'].includes(t.issueState) ||
+    !['', 'draft', 'open', 'closed', 'merged'].includes(t.prState)
+  )
+    throw Error();
+  const reference = (kind) => {
+    if (!t[kind]) return null;
+    const { repo, number } = githubReference(t[kind], kind, p.repos);
+    return { repositorySlot: p.repos.indexOf(repo) + 1, number, state: t[kind + 'State'] || null };
+  };
+  const deployment = deploymentOf(t.deployment);
+  return complete({
+    project,
+    id,
+    revision: t.revision,
+    enabled: p.enabled,
+    status: t.status,
+    priority: t.priority || null,
+    due: t.due || null,
+    issue: reference('issue'),
+    pr: reference('pr'),
+    developmentState: t.developmentState || null,
+    checkedAt: t.checkedAt || null,
+    deployment,
+    nextStep: nextStep(t, p.enabled, deployment),
+    url: origin + '/projects?project=' + project + '#work/' + id,
+  });
+}
+
 function failed(text) {
   return { isError: true, content: [{ type: 'text', text }] };
 }
@@ -268,6 +361,7 @@ async function execute(tool, args, { origin, snapshot, mark, prepare }) {
   try {
     const url = new URL(origin);
     if (url.origin !== origin || url.protocol !== 'https:') throw Error();
+    if (tool.name === 'qa_get_work_context') return workContext(await snapshot(args.project), args, origin);
     const result = projectRows(await snapshot(), origin);
     if (!tool.manage)
       return complete(list(result, args, tool.name === 'qa_list_projects' ? 'projects' : 'tickets'));

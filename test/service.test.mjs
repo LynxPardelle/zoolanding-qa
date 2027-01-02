@@ -2802,7 +2802,7 @@ for (const [provider, uri, mode] of [
         assert.ok(!r.body.includes(report.expected));
         return JSON.parse(r.body).result;
       };
-      assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 2 : 4);
+      assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 3 : 5);
       await workRepos(f);
       await f.call('work-save', f.manager, workInput);
       const list = await tools(token.access_token, 'qa_list_tickets', {});
@@ -2810,6 +2810,19 @@ for (const [provider, uri, mode] of [
       assert.equal(list.structuredContent.tickets[0].assigned, true);
       for (const value of [workFields.assignee, workFields.due, 'Team/Repo', 'Team/API'])
         assert.ok(!JSON.stringify(list).includes(value));
+      const work = await tools(token.access_token, 'qa_get_work_context', { project, id });
+      assert.equal(work.isError, false);
+      assert.equal(work.structuredContent.priority, workFields.priority);
+      assert.equal(work.structuredContent.due, workFields.due);
+      assert.deepEqual(work.structuredContent.issue, { repositorySlot: 1, number: 42, state: null });
+      assert.deepEqual(work.structuredContent.pr, { repositorySlot: 2, number: 43, state: null });
+      assert.equal(work.structuredContent.deployment, null);
+      assert.equal(work.structuredContent.url, origin + '/projects?project=' + project + '#work/' + id);
+      for (const value of [workFields.assignee, 'Team/Repo', 'Team/API', 'github.com'])
+        assert.ok(!JSON.stringify(work).includes(value));
+      assert.equal((await teamGet(f, 'team')).projects[0].tickets[0].read, false);
+      const missing = await tools(token.access_token, 'qa_get_work_context', { project: 'absent', id });
+      assert.equal(missing.isError, true);
       const inputs = { project, id, revision: 1 };
       if (mode === 'manage') {
         const mark = await tools(token.access_token, 'qa_mark_read', { ...inputs, read: true });
@@ -2825,9 +2838,10 @@ for (const [provider, uri, mode] of [
       const renewal = { grant_type: 'refresh_token', refresh_token: token.refresh_token };
       const next = await exchange(renewal);
       await exchange(renewal, 400);
-      assert.equal((await tools(next.access_token)).tools.length, mode === 'read' ? 2 : 4);
+      assert.equal((await tools(next.access_token)).tools.length, mode === 'read' ? 3 : 5);
       const [link] = (await teamGet(f, 'assistants')).connections;
       await f.call('assistant-revoke', f.manager, { provider, version: link.version });
+      await tools(next.access_token, 'qa_get_work_context', { project, id }, 401);
       await tools(next.access_token, null, null, 401);
       await tools(token.access_token, null, null, 401);
       await exchange({ ...renewal, refresh_token: next.refresh_token }, 400);

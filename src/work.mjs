@@ -2,6 +2,7 @@ import { ensure, exact, denied, hash } from './validation.mjs';
 import { recordAssignment } from './directory.mjs';
 import { appState } from './integrations/github-app.mjs';
 import { issueWithPull } from './integrations/github-discovery.mjs';
+import { deploymentView, installedPull } from './integrations/github-deployment.mjs';
 import { assigneeOf } from './board.mjs';
 import { githubRef, githubState, reposOf } from './integrations/github.mjs';
 
@@ -65,6 +66,7 @@ export function workFields(board, ticket, repos) {
   const issue = githubRef(w.issue ?? '', 'issue', repos),
     pr = githubRef(w.pr ?? '', 'pr', repos);
   const { issueState = '', prState = '', checkedAt = '', workVersion = 0 } = w;
+  const deployment = pr && prState === 'merged' && deploymentView(w.deployment);
   ensure(
     Number.isSafeInteger(workVersion) &&
       workVersion >= 0 &&
@@ -98,6 +100,7 @@ export function workFields(board, ticket, repos) {
     issueState,
     prState,
     checkedAt,
+    ...(deployment && { deployment }),
     ...(w.issuePending && { issuePending: true, issuePendingRepo: w.issuePending.repo }),
     ...(issue && !pr && w.prAuto === false && { prSuppressed: true }),
     ...(pr && w.prAuto === true && { prAuto: true }),
@@ -247,13 +250,20 @@ export async function changeWork(
   if (sync) {
     ensure(w.issue || w.pr, 'Vincula primero un Issue o Pull Request.');
     await store.limit('WORK-GITHUB#' + hash(session.sub), 10);
+    delete w.deployment;
     const lookup = async (type) => {
       if (!w[type]) return '';
       const authenticated = registry.github?.installed?.some((repo) =>
         w[type].toLowerCase().startsWith('https://github.com/' + repo.toLowerCase() + '/'),
       );
       if (!authenticated) return githubState(w[type], type, repos, githubFetch);
-      return appState(w[type], type, repos, await getGitHub(), githubFetch);
+      const app = await getGitHub();
+      if (type === 'pr') {
+        const result = await installedPull(w.pr, repos, app, githubFetch);
+        if (result.deployment) w.deployment = result.deployment;
+        return result.prState;
+      }
+      return appState(w[type], type, repos, app, githubFetch);
     };
     if (
       w.issue &&
@@ -266,6 +276,7 @@ export async function changeWork(
       const state = await issueWithPull(w.issue, repos, await getGitHub(), githubFetch);
       w.issueState = state.issueState;
       if (state.pr) Object.assign(w, { pr: state.pr, prState: state.prState, prAuto: true });
+      if (state.deployment) w.deployment = state.deployment;
     } else {
       [w.issueState, w.prState] = await Promise.all(['issue', 'pr'].map(lookup));
     }
@@ -288,6 +299,7 @@ export async function changeWork(
         ensure(!(w.prAuto === true && w.pr && pr === w.pr), 'Quita el PR detectado al cambiar el Issue.');
         delete w.prAuto;
       } else if (pr !== w.pr) w.prAuto = false;
+      delete w.deployment;
       delete w.githubPoll;
       Object.assign(w, { issue, pr, issueState: '', prState: '', checkedAt: '' });
     }

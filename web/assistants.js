@@ -159,7 +159,7 @@ function connections() {
     el('p', 'Después de autorizar, escribe en el chat del asistente'),
     el(
       'code',
-      'Consulta mis pendientes de QA. Agrupa por proyecto y muestra primero las respuestas de clientes, los ajustes y los bloqueos. Incluye enlaces.',
+      'Agrupa mis pendientes de QA por proyecto. Para el primero, usa qa_get_work_context con su proyecto y folio. Indica prioridad, fecha, avance técnico y si hay un despliegue registrado. Incluye el enlace a Mi trabajo.',
     ),
     el(
       'p',
@@ -202,11 +202,15 @@ async function consent() {
   p.append(
     el(
       'p',
-      'El asistente podrá consultar los alias de proyectos, folios, prioridades, estados, actividad y enlaces. También podrá consultar proyectos que se incorporen después.',
+      'El asistente podrá consultar alias de proyectos, folios, prioridades, fechas de compromiso, estados, actividad y enlaces a QA. También podrá consultar proyectos que se incorporen después.',
     ),
     el(
       'p',
-      'Quedan fuera los textos de reportes, los nombres de clientes, las notas, las capturas y los datos de acceso.',
+      'Verá números de Issues y PR, además del ambiente y el estado de despliegue que informe GitHub. Estos datos no confirman que el sitio se haya validado.',
+    ),
+    el(
+      'p',
+      'Quedan fuera los textos de reportes, los nombres de clientes y repositorios, las notas, las capturas y los datos de acceso.',
       'detail',
     ),
     el(

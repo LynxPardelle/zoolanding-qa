@@ -120,8 +120,10 @@ test('handshake clients negotiate a supported version, ping, list tools and ackn
   const { tools } = (await rpc('tools/list')).result;
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['qa_list_projects', 'qa_list_tickets'],
+    ['qa_list_projects', 'qa_list_tickets', 'qa_get_work_context'],
   );
+  assert.deepEqual(tools[2].inputSchema.required, ['project', 'id']);
+  assert.deepEqual(tools[2]._meta.securitySchemes[0].scopes, ['qa.read']);
   assert.ok(tools.every((t) => t.inputSchema.additionalProperties === false && t.annotations.readOnlyHint));
   assert.equal(
     (await rpc('tools/call', { name: 'qa_mark_read', arguments: { ...first, read: true } })).error.code,
@@ -153,9 +155,9 @@ test('current MCP supports stateless discovery and validates all standard header
   assert.equal(result.ttlMs, 0);
   assert.equal(result._meta['io.modelcontextprotocol/serverInfo'].name, 'zooberiah-qa');
   const schema = (await rpc('tools/list', params, { ...headers, 'mcp-method': 'tools/list' })).result;
-  assert.equal(schema.tools.length, 4);
-  assert.equal(schema.tools[2].annotations.readOnlyHint, false);
-  assert.deepEqual(schema.tools[3].inputSchema.required, ['project', 'id', 'revision', 'status']);
+  assert.equal(schema.tools.length, 5);
+  assert.equal(schema.tools[3].annotations.readOnlyHint, false);
+  assert.deepEqual(schema.tools[4].inputSchema.required, ['project', 'id', 'revision', 'status']);
   const command = { ...params, name: 'qa_mark_read', arguments: { ...first, read: true } };
   const mcp = { ...headers, 'mcp-method': 'tools/call', 'mcp-name': command.name };
   for (const changes of [
@@ -183,6 +185,116 @@ test('current MCP supports stateless discovery and validates all standard header
   assert.equal(updated.result.resultType, 'complete');
   assert.deepEqual(data(updated.result), { ...first, read: true, ok: true });
   assert.deepEqual(calls, ['snapshot', { mark: command.arguments }]);
+});
+
+function workFixture() {
+  const p = fixture()[1];
+  p.endsAt = Math.floor(Date.now() / 1000) + 1200;
+  p.repos = ['Team/First', 'Team/Second'];
+  p.tickets = [
+    {
+      ...p.tickets[0],
+      due: '2028-02-29',
+      priority: 'high',
+      issue: 'https://github.com/Team/Second/issues/15',
+      issueState: 'closed',
+      pr: 'https://github.com/Team/Second/pull/39',
+      prState: 'merged',
+      checkedAt: '2026-05-01T10:00:00.000Z',
+      developmentState: 'validation',
+      deployment: {
+        environment: 'testing',
+        state: 'success',
+        checkedAt: '2026-05-01T10:01:00.000Z',
+        url: 'https://external.example/',
+        details: 'Private details',
+      },
+    },
+  ];
+  return p;
+}
+const request = { project: first.project, id: first.id };
+const contextTool = 'qa_get_work_context';
+
+test('work context reads one project and separates GitHub deployment from the QA decision', async () => {
+  const p = workFixture();
+  const t = p.tickets[0];
+  const { calls, call } = harness({
+    snapshot: async (project) => {
+      assert.equal(project, p.id);
+      return [p];
+    },
+  });
+  const result = data(await call(contextTool, request));
+  assert.deepEqual(result, {
+    ...first,
+    enabled: true,
+    status: 'new',
+    priority: 'high',
+    due: t.due,
+    issue: { repositorySlot: 2, number: 15, state: 'closed' },
+    pr: { repositorySlot: 2, number: 39, state: 'merged' },
+    developmentState: 'validation',
+    checkedAt: t.checkedAt,
+    deployment: { environment: 'testing', state: 'success', checkedAt: t.deployment.checkedAt },
+    nextStep: 'Comprueba el cambio en el ambiente indicado. La aprobación sigue en QA.',
+    url: origin + '/projects?project=taller#work/QA-001',
+  });
+  t.deployment.state = 'failure';
+  assert.match(data(await call(contextTool, request)).nextStep, /fallo/);
+  t.deployment.state = 'pending';
+  assert.match(data(await call(contextTool, request)).nextStep, /Espera/);
+  delete t.deployment;
+  const unknown = data(await call(contextTool, request));
+  assert.equal(unknown.deployment, null);
+  assert.match(unknown.nextStep, /Confirma el despliegue/);
+  t.status = 'done';
+  assert.match(data(await call(contextTool, request)).nextStep, /cerrada/);
+  p.enabled = false;
+  assert.match(data(await call(contextTool, request)).nextStep, /pausa/);
+  assert.deepEqual(calls, []);
+});
+
+test('work context rejects unscoped input, unavailable boards and untrusted metadata', async () => {
+  const { call, calls } = harness({ canWrite: true });
+  for (const args of [
+    {},
+    { id: first.id },
+    { project: first.project },
+    first,
+    { ...request, deploy: true },
+    { ...request, id: 'QA-1' },
+  ])
+    assert.equal((await call(contextTool, args)).isError, true);
+  assert.deepEqual(calls, []);
+  const fails = async (rows) => {
+    const op = harness({ snapshot: async () => rows });
+    assert.equal((await op.call(contextTool, request)).isError, true);
+  };
+  const p = workFixture();
+  for (const patch of [
+    { endsAt: 1 },
+    { id: 'another' },
+    { unreadable: true },
+    { tickets: [] },
+    { repos: ['Team/First'] },
+  ])
+    await fails([{ ...p, ...patch }]);
+  await fails([p, p]);
+  const ticket = p.tickets[0];
+  for (const patch of [
+    { status: 'Private text' },
+    { priority: 'Private text' },
+    { due: '2028-02-30' },
+    { developmentState: 'Private text' },
+    { pr: 'https://external.example/' },
+    { issue: 'https://github.com/Team/Third/issues/1' },
+    { prState: 'Private text' },
+    { deployment: { ...ticket.deployment, environment: 'Private text' } },
+    { deployment: { ...ticket.deployment, state: 'Private text' } },
+    { deployment: { ...ticket.deployment, checkedAt: 'Private text' } },
+  ])
+    await fails([{ ...p, tickets: [{ ...ticket, ...patch }] }]);
 });
 
 test('project summary includes empty and paused projects, redacts expired and unavailable counts', async () => {
