@@ -35,4 +35,4 @@ Use Node 24. Run `npm ci`, `npm test` and `npm run build`. The browser trial use
 - [Setup, limits, release checks and rollback](docs/operations.md)
 - [Connect a website or application](docs/onboarding.md)
 - [Bring in confirmed assistant proposals](docs/solicitudes.md)
-- [Send completed work for a separate delivery decision](docs/logs-of-change.md)
+- [Group client approvals and track releases shared from Logs of Change](docs/logs-of-change.md)

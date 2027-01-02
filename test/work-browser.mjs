@@ -261,6 +261,10 @@ async function exercise(width) {
           return route.fulfill({ json: { ok: true, issue } });
         } else if (file === 'api/work-save') {
           for (const key of ['assignee', 'due', 'priority', 'issue', 'pr']) t[key] = input[key];
+          if ('assistant' in input) {
+            t.assistant = input.assistant;
+            t.assistantMode = input.assistantMode;
+          }
         } else {
           assert.equal(file, 'api/work-sync');
           Object.assign(t, { issueState: 'closed', prState: 'merged', checkedAt });
@@ -305,6 +309,8 @@ async function exercise(width) {
     await page.getByText('Pedir un plan a mi IA').click();
     const plan = page.locator('.work-plan .work-prompt');
     assert.match(await plan.innerText(), /qa_list_implementation con {"assignment":"mine"}/);
+    await page.locator('.work-plan select').selectOption('current');
+    assert.match(await plan.innerText(), /qa_list_implementation con {"assistant":"current"}/);
     await page.locator('.work-plan select').selectOption('unassigned');
     assert.match(await plan.innerText(), /qa_list_implementation con {"assignment":"unassigned"}/);
     assert.doesNotMatch(await plan.innerText(), /Taller|Nota interna|Solicitud privada|QA-00|qa-equipo/);
@@ -332,6 +338,52 @@ async function exercise(width) {
     await field('criteria').fill('');
     await click('Cancelar');
     assert.equal(writes.length, 0);
+    assert.match(await page.locator('.work nav a[href$="#deliveries"]').innerText(), /Entregas/);
+    await edit('taller', 'QA-001');
+    assert.equal(await field('assistant').inputValue(), '');
+    assert.ok(await field('assistantMode').isDisabled());
+    await field('assistant').selectOption('Claude');
+    assert.equal(await field('assistantMode').inputValue(), 'investigate');
+    await field('assistantMode').selectOption('review');
+    await field('assistant').evaluate((node) => node.scrollIntoView({ block: 'center' }));
+    await fits();
+    await shot('asignar-ia');
+    await click('Guardar cambios');
+    await sheet.waitFor({ state: 'detached' });
+    assert.equal(writes.at(-1).assistant, 'Claude');
+    assert.equal(writes.at(-1).assistantMode, 'review');
+    assert.equal(writes.at(-1).assignee, me);
+    assert.equal(writes.at(-1).workVersion, 0);
+    assert.match(await row('taller', 'QA-001').innerText(), /Claude · Revisar/);
+    await row('taller', 'QA-001').locator('.work-implementation button').click();
+    await field('goal').fill('Revisar el menú en móvil.');
+    await field('criteria').fill('Se puede cerrar con el teclado.');
+    await click('Vista previa');
+    const review = await sheet.locator('.work-brief').innerText();
+    assert.match(review, /Claude · Revisar/);
+    assert.match(review, /No edites archivos/);
+    assert.doesNotMatch(review, /implementa el cambio/);
+    await click('Editar texto');
+    await field('goal').fill('');
+    await field('criteria').fill('');
+    await click('Cancelar');
+    if (width <= 720) await click('Filtros y orden');
+    await filter('assistant', 'Claude');
+    assert.equal(await rows.count(), 1);
+    await fits();
+    await filter('assistant', 'unassigned');
+    assert.equal(await rows.count(), 1);
+    assert.equal(await rows.first().getAttribute('data-id'), 'QA-004');
+    await filter('assistant', '');
+    if (width <= 720) await click('Filtros y orden');
+    await edit('taller', 'QA-001');
+    assert.equal(await field('assistantMode').inputValue(), 'review');
+    await field('assistant').selectOption('');
+    await click('Guardar cambios');
+    await sheet.waitFor({ state: 'detached' });
+    assert.equal(writes.at(-1).assistantMode, '');
+    assert.equal(writes.at(-1).assistant, '');
+    assert.equal(writes.at(-1).workVersion, 1);
     await tab('mine').click();
     await page.getByText('Aplicaciones en TEST · 1 de 1 versiones verificadas', { exact: true }).waitFor();
     assert.equal(await page.locator('.work-filters [name=order]').inputValue(), 'due');
@@ -343,6 +395,7 @@ async function exercise(width) {
     await tab('done').click();
     assert.equal(await rows.count(), 1);
     await edit('taller', 'QA-003');
+    assert.equal(await field('assistant').count(), 0);
     assert.equal(await field('assignee').getAttribute('required'), '');
     assert.deepEqual(await field('assignee').evaluate((el) => Array.from(el.list.options, (o) => o.value)), [
       me,

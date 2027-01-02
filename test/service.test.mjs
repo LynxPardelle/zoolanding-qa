@@ -2979,7 +2979,11 @@ for (const [provider, uri, mode] of [
       };
       assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 4 : 6);
       await workRepos(f);
-      await f.call('work-save', f.manager, workInput);
+      await f.call('work-save', f.manager, {
+        ...workInput,
+        assistant: provider,
+        assistantMode: 'investigate',
+      });
       const list = await tools(token.access_token, 'qa_list_tickets', {});
       assert.equal(list.structuredContent.tickets[0].id, id);
       assert.equal(list.structuredContent.tickets[0].assigned, true);
@@ -2994,6 +2998,14 @@ for (const [provider, uri, mode] of [
       assert.equal(work.structuredContent.deployment, null);
       assert.equal(work.structuredContent.url, origin + '/projects?project=' + project + '#work/' + id);
       const inbox = await tools(token.access_token, 'qa_list_implementation', {});
+      const mine = await tools(token.access_token, 'qa_list_implementation', { assistant: 'current' });
+      assert.equal(mine.structuredContent.tasks[0].assistant, provider);
+      assert.equal(work.structuredContent.assistantMode, 'investigate');
+      assert.equal(
+        (await tools(token.access_token, 'qa_list_implementation', { assistant: 'unassigned' }))
+          .structuredContent.total,
+        0,
+      );
       assert.equal(inbox.structuredContent.total, 1);
       const [task] = inbox.structuredContent.tasks;
       assert.equal(task.id, id);
@@ -3403,4 +3415,162 @@ test('a permanent manager publishes the preview exactly once, recovers uncertain
   assert.equal(result.issuePending, undefined);
   assert.deepEqual(await f.list(user), before);
   assert.ok(!JSON.stringify(f.events).includes(draft.title));
+});
+
+async function approvedGroup() {
+  const f = await followup();
+  await enableRounds(f.store);
+  const refs = [];
+  for (let i = 0; i < 2; i++) {
+    const { id } = await f.post(f.reporter);
+    await propose(f.call, f.manager, id);
+    await f.call('decision', f.reporter, { id, revision: 4, decision: 'approve' });
+    refs.push({ id, revision: 5, workVersion: 0 });
+  }
+  const title = 'Ajustes de navegación',
+    summary = 'Navegación en móvil\n\nMás contraste',
+    changes = ['Menú más legible', 'Mejor contraste'];
+  const prepare = { refs, title, summary, changes, reviewed: 'yes' };
+  const receipt = {
+    orgId: 'studio',
+    projectId: 'app',
+    releaseId: randomUUID(),
+    revision: 1,
+    version: 1,
+    digest: hash(JSON.stringify([title, summary, changes])),
+    status: 'draft',
+    published: null,
+  };
+  const request = (name, body, code = 200, user = f.manager) =>
+    f.call('delivery-' + name, user, body, { code });
+  const projectRow = async () => (await teamGet(f, 'work')).projects.find((p) => p.id === project);
+  return { f, refs, request, prepare, receipt, projectRow };
+}
+
+test('a reviewed delivery reserves current approvals atomically and synchronizes only its own release', async () => {
+  const { f, refs, request, prepare, receipt, projectRow } = await approvedGroup();
+  const mails = f.sent.length;
+  const baseline = await f.list(f.reporter);
+  const transactions = [];
+  const save = f.store.save;
+  f.store.save = async (...args) => {
+    const { TransactItems } = boardTransaction('fixture', ...args);
+    const audit = TransactItems.find((row) => row.Put?.Item.deliveryId)?.Put.Item;
+    assert.ok(audit.sk.startsWith('DELIVERY#'));
+    assert.ok(!JSON.stringify(audit).includes(prepare.title));
+    transactions.push(TransactItems);
+    return save(...args);
+  };
+  assert.ok((await projectRow()).tickets.every((t) => t.deliveryReady));
+  const suggestion = (await request('preview', { refs })).copy;
+  assert.equal(suggestion.changes.length, 2);
+  for (const forbidden of [refs[0].id, report.expected, proposal, internal.evidence, internal.note])
+    assert.ok(!JSON.stringify(suggestion).includes(forbidden));
+  assert.equal(transactions.length, 0);
+  const { delivery } = await request('prepare', prepare);
+  const { id } = delivery;
+  assert.deepEqual(delivery.refs, refs);
+  assert.equal(delivery.receipt, null);
+  assert.equal(delivery.stale, false);
+  const row = await projectRow();
+  assert.deepEqual(row.deliveries, [delivery]);
+  assert.equal(
+    row.tickets.some((t) => t.deliveryReady),
+    false,
+  );
+  assert.equal(JSON.stringify(row).includes(prepare.changes[0]), false);
+  assert.equal((await teamGet(f, 'team')).projects[0].deliveries, undefined);
+  assert.equal((await teamGet(f, 'overview')).projects[0].deliveries, undefined);
+  assert.ok((await f.list(f.manager)).every((t) => !t.releaseDraft));
+  await f.call('release-draft', f.manager, refs[0], { code: 409 });
+  await request('prepare', prepare, 409);
+  const { copy } = await request('copy', { id });
+  assert.deepEqual(copy, {
+    type: 'qa-draft-v1',
+    title: prepare.title,
+    summary: prepare.summary,
+    changes: prepare.changes,
+  });
+  const sync = (extra = {}, code = 200) => request('sync', { id, receipt: { ...receipt, ...extra } }, code);
+  await sync({ digest: hash('wrong') }, 409);
+  await sync({ published: true }, 400);
+  await sync({ releaseId: 'bad/id' }, 400);
+  await sync({ title: 'untrusted' }, 400);
+  assert.equal((await sync()).delivery.history.length, 1);
+  const claim = transactions.at(-1).find((t) => t.Put?.Item.sk === 'LINK')?.Put;
+  assert.ok(claim.Item.pk.startsWith('QA-RELEASE#') && claim.Item.ttl > seconds());
+  assert.ok(!claim.Item.pk.includes(receipt.releaseId));
+  await sync();
+  assert.equal(transactions.length, 2);
+  await request('copy', { id }, 409);
+  await request('cancel', { id }, 409);
+  await sync({ releaseId: randomUUID() }, 409);
+  await sync({ projectId: 'other' }, 409);
+  await sync({ status: 'accepted' }, 409);
+  await sync({ status: 'pending_review', version: 2 });
+  await sync({}, 409);
+  await sync({ version: 3, status: 'changes_requested' });
+  const revised = { revision: 2, version: 4, digest: hash('revised') };
+  assert.ok((await sync(revised)).delivery.changed);
+  const accepted = { ...revised, status: 'accepted', version: 6 };
+  await sync(accepted);
+  const published = (await sync({ ...accepted, published: true })).delivery;
+  assert.equal(published.history.length, 6);
+  assert.equal(published.receipt.published, true);
+  await sync(accepted);
+  assert.equal((await projectRow()).deliveries[0].receipt.published, true);
+  await sync({ ...accepted, published: false });
+  await sync({ ...accepted, version: 7, status: 'draft' }, 409);
+  assert.equal((await projectRow()).deliveries[0].receipt.published, false);
+  assert.deepEqual(await f.list(f.reporter), baseline);
+  assert.equal(f.sent.length, mails);
+});
+
+test('delivery operations enforce roles, project boundaries, current revisions, copy limits and safe cancellation', async () => {
+  const { f, refs, request, prepare, receipt, projectRow } = await approvedGroup();
+  for (const user of [f.reporter, await f.login('ops')])
+    for (const op of ['preview', 'prepare', 'copy', 'cancel', 'sync']) await request(op, {}, 403, user);
+  await f.call('delivery-prepare', f.manager, prepare, { headers: { 'x-qa-csrf': 'bad' }, code: 403 });
+  await f.call(
+    'delivery-preview',
+    f.manager,
+    {},
+    {
+      raw: JSON.stringify({ project, refs }).replace('"revision":5', '"revision":4,"revision":5'),
+      code: 400,
+    },
+  );
+  for (const invalid of [
+    [],
+    [refs[0], refs[0]],
+    [{ ...refs[0], project: 'elsewhere' }],
+    Array(31).fill(refs[0]),
+    ['wrong'],
+  ])
+    await request('preview', { refs: invalid }, 400);
+  for (const invalid of [{ revision: 3 }, { workVersion: 3 }, { id: 'QA-099' }])
+    await request('preview', { refs: [refs[0], { ...refs[1], ...invalid }] }, 409);
+  for (const invalid of [
+    { reviewed: 'no' },
+    { changes: ['one'] },
+    { changes: ['one', 'QA-003'] },
+    { changes: ['a\nb', 'ok'] },
+    { summary: 'demo@example.test' },
+  ])
+    await request('prepare', { ...prepare, ...invalid }, 400);
+  const {
+    delivery: { id },
+  } = await request('prepare', prepare);
+  await f.call('update', f.manager, { ...internal, id: refs[0].id, status: 'doing', revision: 5 });
+  assert.ok((await projectRow()).deliveries[0].stale);
+  await request('copy', { id }, 409);
+  await request('sync', { id, receipt }, 409);
+  await request('cancel', { id });
+  await request('copy', { id }, 404);
+  const remaining = (await projectRow()).tickets.filter((t) => t.deliveryReady);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].id, refs[1].id);
+  const long = { ...prepare, refs: [refs[1]], summary: '漢'.repeat(4500), changes: ['Legibilidad'] };
+  const group = (await request('prepare', long)).delivery;
+  assert.equal((await request('copy', { id: group.id })).copy.summary, long.summary);
 });

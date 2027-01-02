@@ -32,6 +32,50 @@ export function workRepos(registry, id) {
 }
 
 const conflict = 'Otra persona actualizó esta tarea. Actualiza la vista antes de volver a guardar.';
+export const workAssistants = Object.freeze(['Claude', 'ChatGPT', 'Gemini', 'Gemini CLI']);
+const assistantModes = ['investigate', 'implement', 'review'];
+
+// The routing choice lives in the manager's plan. It grants no connection or permission.
+export function assistantFields({ assistant, assistantMode }) {
+  if (assistant === undefined && assistantMode === undefined) return {};
+  ensure(workAssistants.includes(assistant) && assistantModes.includes(assistantMode), denied, 503);
+  return { assistant, assistantMode };
+}
+
+export function actionable(p, t) {
+  return (
+    p.enabled === true &&
+    ['new', 'doing'].includes(t.status) &&
+    t.waiting === false &&
+    !t.issuePending &&
+    !['open', 'merged'].includes(t.prState)
+  );
+}
+
+function assignAssistant(site, ticket, prior, w, input) {
+  const { assistant, assistantMode } = input;
+  if (assistant === '' && assistantMode === '') {
+    delete w.assistant;
+    delete w.assistantMode;
+    return;
+  }
+  ensure(
+    workAssistants.includes(assistant) && assistantModes.includes(assistantMode),
+    'Selecciona un asistente y el tipo de tarea.',
+  );
+  if (prior.assistant === assistant && prior.assistantMode === assistantMode) return;
+  ensure(
+    actionable(site, {
+      ...prior,
+      status: ticket.status,
+      waiting: ticket.clarifications?.some((pair) => !pair.answer) ?? false,
+    }),
+    'Solo puedes asignar una IA a tareas disponibles en Para implementar.',
+    409,
+  );
+  Object.assign(w, { assistant, assistantMode });
+}
+
 function dueDate(value) {
   if (value === '') return '';
   ensure(
@@ -92,6 +136,7 @@ export function workFields(board, ticket, repos) {
   return {
     revision: ticket.revision,
     workVersion,
+    ...assistantFields(w),
     assignee: assigneeOf(ticket.assignee ?? ''),
     due: dueDate(w.due ?? ''),
     priority: priorityOf(w.priority ?? ''),
@@ -173,10 +218,11 @@ export function fitWorkResponse(projects, entry) {
   const ordered = [...projects].sort((a, b) => Number(b.id === entry) - Number(a.id === entry));
   for (const row of ordered) {
     const bytes = Buffer.byteLength(JSON.stringify(JSON.stringify(row)));
-    if (bytes > remaining && row.tickets.length) {
+    if (bytes > remaining && (row.tickets.length || row.deliveries?.length)) {
       row.deferred = true;
       row.unreadable = true;
       row.tickets = [];
+      delete row.deliveries;
       row.clients = row.round = null;
     } else remaining -= bytes;
   }
@@ -201,7 +247,10 @@ export async function changeWork(
   githubFetch,
 ) {
   const target = ['id', 'revision', 'workVersion'];
-  exact(input, sync ? target : [...target, 'assignee', 'priority', 'due', 'issue', 'pr']);
+  const route = Object.hasOwn(input, 'assistant');
+  const plan = [...target, 'assignee', 'priority', 'due', 'issue', 'pr'];
+  if (route) plan.push('assistant', 'assistantMode');
+  exact(input, sync ? target : plan);
   ensure(typeof input.id === 'string' && /^QA-\d{3}$/.test(input.id), denied, 404);
   const ticket = board.tickets.find((t) => t.id === input.id);
   ensure(ticket, 'No se encontró la tarea.', 404);
@@ -284,6 +333,7 @@ export async function changeWork(
     w.checkedAt = new Date().toISOString();
     if (session.permanent) ensure((await auth.current(session.username)) === session.sub, denied, 403);
   } else {
+    if (route) assignAssistant(site, ticket, prior, w, input);
     ticket.assignee = assigneeOf(input.assignee);
     ensure(
       ticket.assignee || !['awaiting', 'done'].includes(ticket.status),

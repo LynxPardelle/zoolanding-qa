@@ -18,6 +18,12 @@ const fromLanding = reportEntry && ['project', 'page', 'target', 'width'].every(
 let accessMode = reportEntry && location.hash === '#portal' ? 'portal' : fromLanding ? 'auto' : 'project';
 const viaPortal = () => accessMode === 'portal';
 const teamView = () => overviewEntry && location.hash === '#notifications';
+const deliveryView = () => overviewEntry && location.hash === '#deliveries';
+let clearDeliveries;
+function unmountDeliveries() {
+  clearDeliveries?.();
+  clearDeliveries = undefined;
+}
 const workView = () => overviewEntry && /^#work(?:\/(QA-\d{3}))?$/.exec(location.hash);
 let overviewFilters, teamFilters, workFilters, deadlineTimer, overviewReload;
 if (overviewEntry) {
@@ -395,6 +401,7 @@ const context = (t) =>
     ' · ',
   );
 function reset() {
+  unmountDeliveries();
   epoch++;
   deliveryNote.textContent = '';
   clearTimeout(deadlineTimer);
@@ -474,6 +481,11 @@ async function api(path, body, key) {
       overviewEntry &&
       [
         'team-read',
+        'delivery-preview',
+        'delivery-prepare',
+        'delivery-copy',
+        'delivery-cancel',
+        'delivery-sync',
         'work-save',
         'work-sync',
         'work-issue',
@@ -559,33 +571,49 @@ function validRoute() {
   );
 }
 function refreshOverview() {
+  unmountDeliveries();
   overviewRoot.replaceChildren();
   if (pending) overviewReload = true;
   else run(load);
 }
 async function load() {
+  unmountDeliveries();
   const runId = ++epoch;
   const notifications = teamView(),
+    deliveries = deliveryView(),
     work = workView();
-  let result, mountOverview, mountTeam, mountWork;
+  let result, mountOverview, mountTeam, mountWork, renderDeliveries;
   const started = performance.now();
   try {
     if (overviewEntry) {
       document.title =
-        (work ? 'Mi trabajo' : notifications ? 'Notificaciones del equipo' : 'Proyectos de QA') +
-        ' · ZooBeriah';
-      if (work) {
+        (deliveries
+          ? 'Entregas'
+          : work
+            ? 'Mi trabajo'
+            : notifications
+              ? 'Notificaciones del equipo'
+              : 'Proyectos de QA') + ' · ZooBeriah';
+      if (work || deliveries) {
         if (!document.querySelector('link[href="/work.css"]')) {
           const style = document.createElement('link');
           style.rel = 'stylesheet';
           style.href = '/work.css';
           document.head.append(style);
         }
-        ({ mountWork } = await import('./work.js'));
+        if (deliveries) {
+          if (!document.querySelector('link[href="/deliveries.css"]')) {
+            const style = document.createElement('link');
+            style.rel = 'stylesheet';
+            style.href = '/deliveries.css';
+            document.head.append(style);
+          }
+          ({ renderDeliveries } = await import('./deliveries.js'));
+        } else ({ mountWork } = await import('./work.js'));
       } else if (notifications) ({ mountTeam } = await import('./team.js'));
       else ({ mountOverview } = await import('./overview.js'));
       if (runId !== epoch) return;
-      result = await api(work ? 'work' : notifications ? 'team' : 'overview');
+      result = await api(work || deliveries ? 'work' : notifications ? 'team' : 'overview');
     } else {
       result = await api('state');
       if (runId !== epoch) return;
@@ -670,7 +698,28 @@ async function load() {
   );
   if (overviewEntry) {
     overviewRoot.hidden = false;
-    if (work) {
+    if (deliveries) {
+      const current = state;
+      const valid = () => current === state && runId === epoch && deliveryView();
+      clearDeliveries = renderDeliveries(overviewRoot, current, {
+        post: async (path, id, input) => {
+          if (!valid() || pending || !current.projects.some((p) => p.id === id && p.enabled && !p.unreadable))
+            throw new Error('Actualiza el proyecto antes de continuar.');
+          try {
+            const result = await api(path, { ...input, project: id });
+            if (!valid()) throw new Error('La sesión cambió. Actualiza el historial.');
+            return result;
+          } catch (error) {
+            if (valid() && [401, 403].includes(error.status)) {
+              reset();
+              showLogin();
+            }
+            throw error;
+          }
+        },
+        refresh: () => valid() && run(load),
+      });
+    } else if (work) {
       const current = state;
       const mutate = (path) => async (input) => {
         if (pending || current !== state || !workView())

@@ -1,5 +1,20 @@
 # Private delivery drafts in Logs of Change
 
+## Delivery center in TEST
+
+From **Mi trabajo** open [Entregas](https://qa-test.zooberiahsystems.com/projects#deliveries) to review the last shared status across projects. The manager selects one enabled QA project and up to 30 distinct approvals from the current testing window. Both report revision and work version are checked. A technical closure alone never qualifies. Review all three fields and write one public-safe line per change in the order shown. Private comments and evidence are excluded. **Guardar en QA** reserves those approvals together. A competing reservation fails and a refresh shows which group holds the folios.
+
+1. Open **Abrir Logs of Change** from the saved group. Within ten minutes, choose the correct organization and project as an editor, then **Nueva entrega → Importar desde QA**. If needed copy the reviewed draft and paste it in the QA field. Keep the QA tab open. Before saving, check that nobody has already saved the same draft in that workspace.
+2. **Guardar borrador** in Logs of Change creates a separate private release. Keep the reviewed text unchanged until the first link. To recover a disconnected transfer, reopen Logs of Change from the same QA group and select the existing draft.
+3. In the detail view choose **Compartir estado con QA**. Confirm the destination. Both windows verify the origin, the peer window and a per-request identifier. The first link checks a digest of the reviewed title, summary and ordered changes. It binds the QA project to this organization and project for the testing window. A transaction also reserves the external release across QA projects. No release can be claimed a second time during that window. Check the destination carefully. There is no automatic reassignment.
+4. Later use **Actualizar desde Logs of Change** and repeat the explicit status share on the same release. The editor reports its current revision, version, status and content digest. Only a successful publication lookup for that revision can indicate publication. Acceptance alone does not establish publication. An inconclusive lookup cannot erase earlier publication evidence. The dashboard labels a later change of copy and keeps a timeline of distinct shared states. A status transition between two observations may never appear there.
+
+This history is an editor-reported snapshot, not a signed attestation or continuous server sync. It authorizes no decision or release. Logs of Change remains authoritative. No integration key, scheduled job, model access to deliveries or customer notification is needed. An unlinked reservation may be discarded after checking the external project. Discarding it has no effect in Logs of Change. A linked entry cannot be discarded. Reopening a folio invalidates its old approval. A planning change before linking requires review of the reservation.
+
+The QA board retains the reviewed copy until the first link or cancellation. The group title, folio references, destination identifiers, status observations and duplicate guard expire with the board. Follow Logs of Change for longer retention. The individual preview below remains available for unreserved approvals. Use **Entregas** even for one item when a connected history is needed.
+
+Run `node test/deliveries-browser.mjs` with and without `--webkit` and `npm test` to exercise the two-window flow and server validation with synthetic projects.
+
 ## Reviewed TEST handoff from the board
 
 Open a client-approved ticket in an enabled project as a manager. Choose **Preparar borrador para Logs of Change**. The initial suggestion uses only the catalog page, control and change category. Reference the approved text locally to write the actual outcome. Check all three editable fields and confirm they are safe to share. A legacy technical closure, a pending decision or a reopened ticket cannot generate this draft.

@@ -2,6 +2,7 @@
 // grant, scopes, HTTP method, origin and media types before invoking this module.
 import { visit } from 'jsonc-parser';
 import { githubReference } from './github.mjs';
+import { actionable, assistantFields, workAssistants } from '../work.mjs';
 
 const modern = '2026-07-28';
 const legacy = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -76,10 +77,11 @@ const tools = [
   {
     name: 'qa_list_implementation',
     description:
-      'Bandeja de implementación. Ordena tareas nuevas y en curso por prioridad y fecha. Excluye preguntas pendientes, bloqueos, revisión de código y aprobación. Usa assignment mine para tus tareas. Revalida cada revisión con qa_get_work_context y solicita objetivo y criterios al equipo antes de editar. Si partial es verdadero faltan datos.',
+      'Bandeja de implementación por prioridad y fecha. Usa assistant current para las tareas de este asistente y assignment mine para las de tu cuenta. Consulta assistantMode. Investigar o revisar no implica editar. Revalida la tarea con qa_get_work_context y pide al equipo objetivo, criterios y autorización. Si partial es verdadero faltan datos.',
     properties: {
       project,
       assignment: { type: 'string', enum: ['all', 'mine', 'unassigned'] },
+      assistant: { type: 'string', enum: ['current', 'unassigned', ...workAssistants] },
       priority: { type: 'string', enum: [...impacts, 'none'] },
       ...page,
     },
@@ -329,18 +331,6 @@ function workContext(rows, { project, id, revision: expected, workVersion: plan 
   return complete(technical(p, t, origin));
 }
 
-// Keep in sync with the Para implementar view. A previous iteration's merged
-// pull cannot stand in for a new assignment or a client's sign-off.
-function actionable(p, t) {
-  return (
-    p.enabled === true &&
-    ['new', 'doing'].includes(t.status) &&
-    t.waiting === false &&
-    !t.issuePending &&
-    !['open', 'merged'].includes(t.prState)
-  );
-}
-
 function technical(p, t, origin) {
   if (
     !matches(t.id, id) ||
@@ -370,6 +360,7 @@ function technical(p, t, origin) {
     revision: t.revision,
     workVersion: t.workVersion,
     implementationReady: actionable(p, t),
+    ...assistantFields(t),
     enabled: p.enabled,
     status: t.status,
     priority: t.priority || null,
@@ -387,11 +378,14 @@ function technical(p, t, origin) {
 const alias = (value) => value.trim().normalize('NFC').toLowerCase();
 function implementation(
   rows,
-  { project: scope, assignment = 'all', priority, offset = 0, limit = 12 },
+  { project: scope, assignment = 'all', assistant, priority, offset = 0, limit = 12 },
   origin,
   me,
+  provider,
 ) {
   if (!Array.isArray(rows) || rows.length > 100 || typeof me !== 'string' || !alias(me)) throw Error();
+  if (assistant === 'current' && !workAssistants.includes(provider)) throw Error();
+  const requested = assistant === 'current' ? provider : assistant;
   const seen = new Set();
   const tasks = [];
   let unavailable = 0;
@@ -422,6 +416,7 @@ function implementation(
       throw Error();
     for (const t of p.tickets) {
       if (!actionable(p, t)) continue;
+      if (requested && requested !== (assistantFields(t).assistant ?? 'unassigned')) continue;
       if (!instant(t.updatedAt) || !impacts.includes(t.impact) || typeof t.assignee !== 'string')
         throw Error();
       const assigned = alias(t.assignee);
@@ -462,7 +457,7 @@ function complete(data) {
   return { isError: false, structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
 }
 const stale = 'El reporte cambió o ya no está disponible. Actualiza los pendientes antes de continuar.';
-async function execute(tool, args, { origin, snapshot, mark, prepare, me }) {
+async function execute(tool, args, { origin, snapshot, mark, prepare, me, provider }) {
   if (!validArguments(tool, args))
     return failed('Revisa los campos y los valores indicados para esta herramienta.');
   try {
@@ -470,7 +465,7 @@ async function execute(tool, args, { origin, snapshot, mark, prepare, me }) {
     if (url.origin !== origin || url.protocol !== 'https:') throw Error();
     if (tool.name === 'qa_get_work_context') return workContext(await snapshot(args.project), args, origin);
     if (tool.name === 'qa_list_implementation')
-      return implementation(await snapshot(args.project, true), args, origin, me);
+      return implementation(await snapshot(args.project, true), args, origin, me, provider);
     const result = projectRows(await snapshot(), origin);
     if (!tool.manage)
       return complete(list(result, args, tool.name === 'qa_list_projects' ? 'projects' : 'tickets'));
