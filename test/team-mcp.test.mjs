@@ -219,6 +219,109 @@ function workFixture() {
 const request = { project: first.project, id: first.id };
 const contextTool = 'qa_get_work_context';
 
+test('execution tools require both management and the distinct grant, validate bounds and omit private fields', async () => {
+  const start = 'qa_start_execution',
+    report = 'qa_report_execution';
+  const target = { ...first, workVersion: 4 };
+  const progress = {
+    ...target,
+    executionId: '00000000-0000-4000-8000-000000000001',
+    sequence: 1,
+    status: 'testing',
+    passed: 100000,
+    failed: 0,
+    skipped: 0,
+  };
+  const execution = {
+    ...progress,
+    assistant: 'Claude',
+    assistantMode: 'implement',
+    stale: false,
+    startedAt: '2026-04-20T09:15:27.000Z',
+    updatedAt: '2026-04-20T09:16:27.000Z',
+    owner: 'Private owner',
+    summary: 'Private summary',
+    history: [{ note: 'Private note' }],
+  };
+  for (const config of [{ canWrite: true }, { canExecute: true }, { canWrite: true, canExecute: 'true' }]) {
+    const { call, rpc, calls } = harness(config);
+    assert.ok(!(await rpc('tools/list')).result.tools.some((t) => t.name === start || t.name === report));
+    assert.equal(await call(start, target), undefined);
+    assert.equal(await call(report, progress), undefined);
+    assert.deepEqual(calls, []);
+  }
+  const requests = [];
+  const { call, rpc, calls } = harness({
+    canWrite: true,
+    canExecute: true,
+    execution: async (args, start) => {
+      requests.push({ args, start });
+      return execution;
+    },
+  });
+  const listed = (await rpc('tools/list')).result.tools.filter((t) => t.name === start || t.name === report);
+  assert.equal(listed.length, 2);
+  assert.ok(listed.every((t) => !t.annotations.readOnlyHint && !t.inputSchema.additionalProperties));
+  assert.ok(!listed[1].inputSchema.required.includes('summary'));
+  for (const bad of [
+    { sequence: 0 },
+    { sequence: '1' },
+    { status: 'done' },
+    { status: 'cancelled' },
+    { summary: 'Private information' },
+    { summary: '__proto__' },
+    { summary: null },
+    { failed: undefined },
+    { passed: 100001 },
+    { failed: -1 },
+    { skipped: 0.01 },
+    { executionId: 'Private note' },
+    { assistant: 'Gemini' },
+    { owner: 'other' },
+    { workVersion: undefined },
+    { project: 'x/y' },
+  ])
+    assert.equal((await call(report, { ...progress, ...bad })).isError, true);
+  assert.equal((await call(start, { ...target, status: 'running' })).isError, true);
+  assert.deepEqual(requests, []);
+  const claim = data(await call(start, target));
+  assert.equal(claim.executionId, progress.executionId);
+  assert.equal(data(await call(report, progress)).sequence, 1);
+  assert.deepEqual(requests, [
+    { args: target, start: true },
+    { args: progress, start: false },
+  ]);
+  assert.deepEqual(calls, []);
+  const project = workFixture();
+  project.tickets[0].execution = execution;
+  const readOnly = harness({ snapshot: async () => [project] });
+  assert.equal(data(await readOnly.call(contextTool, request)).execution.passed, 100000);
+  const item = project.tickets[0];
+  delete item.deployment;
+  item.prState = 'draft';
+  for (const [patch, expected] of [
+    [{}, /activa/],
+    [{ stale: true }, /anterior/],
+    [{ status: 'review' }, /comprobar/],
+    [{ status: 'cancelled' }, /actualizar el plan/],
+  ]) {
+    item.execution = { ...execution, ...patch };
+    assert.match(data(await readOnly.call(contextTool, request)).nextStep, expected);
+  }
+  for (const bad of [
+    { status: 'Private status' },
+    { assistant: 'Private name' },
+    { sequence: -1 },
+    { executionId: 'Private owner' },
+    { updatedAt: 'Private text' },
+    { stale: 0 },
+    { passed: -5 },
+  ]) {
+    project.tickets[0].execution = { ...execution, ...bad };
+    assert.equal((await readOnly.call(contextTool, request)).isError, true);
+  }
+});
+
 test('work context reads one project and separates GitHub deployment from the QA decision', async () => {
   const p = workFixture();
   const t = p.tickets[0];

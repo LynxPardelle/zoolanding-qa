@@ -71,6 +71,8 @@ try {
           '/queue.css',
           '/api/overview?project=zooberiah',
           '/work.js',
+          '/executions.js',
+          '/executions.css',
           '/deliveries.js',
           '/deliveries.css',
           '/assignment-mail.js',

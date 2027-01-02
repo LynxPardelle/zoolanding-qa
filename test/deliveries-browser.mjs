@@ -180,6 +180,11 @@ async function exercise(width) {
         assert.deepEqual(input, { project: 'beta', id: group.id });
         return route.fulfill({ json: { copy } });
       }
+      if (file === 'api/delivery-stop') {
+        assert.deepEqual(input, { project: 'beta', id: group.id, watchId: group.tracking.id });
+        delete group.tracking;
+        return route.fulfill({ json: { delivery: group } });
+      }
       assert.equal(file, 'api/delivery-sync');
       assert.equal(input.id, group.id);
       if (refused) {
@@ -195,6 +200,24 @@ async function exercise(width) {
         version: receipt.version,
         published: receipt.published,
       });
+      if (input.automatic) {
+        assert.equal(input.automatic, 'both');
+        assert.equal(input.watchId, '');
+        const expiresAt = Math.floor(Date.now() / 1000) + 300;
+        group.tracking = {
+          id: crypto.randomUUID(),
+          expiresAt,
+          publication: true,
+          releaseAt: null,
+          publicationAt: null,
+        };
+        return route.fulfill({
+          json: {
+            delivery: group,
+            watch: { expiresAt, releaseKey: 'a'.repeat(64), publicationKey: 'b'.repeat(64) },
+          },
+        });
+      }
       return route.fulfill({ json: { delivery: group } });
     } catch (e) {
       errors.push(e.message);
@@ -208,11 +231,12 @@ async function exercise(width) {
     await popup.waitForLoadState();
     return popup;
   };
-  const exchange = async (popup, type, receipt) => {
+  const exchange = async (popup, type, receipt, automatic) => {
     const request = crypto.randomUUID();
     await popup.evaluate(
-      ({ type, request, receipt, origin }) => window.opener.postMessage({ type, request, receipt }, origin),
-      { type, request, receipt, origin },
+      ({ type, request, receipt, origin, automatic }) =>
+        window.opener.postMessage({ type, request, receipt, automatic }, origin),
+      { type, request, receipt, origin, automatic },
     );
     await popup.waitForFunction((n) => window.received.some((r) => r.request === n), request, {
       timeout: 13000,
@@ -303,6 +327,7 @@ async function exercise(width) {
     await page.getByText('Esta entrega no coincide.').waitFor();
     const ack = await exchange(popup, 'qa-release-status', stamp);
     assert.equal(ack.type, 'qa-release-ack');
+    assert.equal(ack.watch, undefined);
     assert.equal(ack.ok, true);
     await popup.close();
     await get('Actualizar desde Logs of Change').waitFor();
@@ -322,18 +347,33 @@ async function exercise(width) {
     await linked.getByText('Ver actividad').click();
     await screen('aceptacion');
     const detail = await open('Actualizar desde Logs of Change');
-    const updated = await exchange(detail, 'qa-release-status', {
-      ...stamp,
-      version: 3,
-      status: 'accepted',
-      published: true,
-    });
+    const updated = await exchange(
+      detail,
+      'qa-release-status',
+      {
+        ...stamp,
+        version: 3,
+        status: 'accepted',
+        published: true,
+      },
+      'both',
+    );
     assert.equal(updated.ok, true);
+    assert.equal(updated.watch.publicationKey, 'b'.repeat(64));
+    await linked.getByText('Pendiente de confirmar la conexión', { exact: true }).waitFor();
+    group.tracking.releaseAt = group.tracking.publicationAt = new Date().toISOString();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await linked.getByText('Revisiones y publicación conectadas', { exact: true }).waitFor();
+    assert.ok(!(await page.content()).includes(updated.watch.releaseKey));
     await detail.close();
     await linked.getByText('Publicada', { exact: true }).waitFor();
     await linked.getByText('Ver actividad').click();
     assert.equal(await linked.locator('li').count(), 4);
     await screen('historial');
+    await linked.getByText('Detener sincronización').click();
+    assert.ok(!calls.includes('api/delivery-stop'));
+    await get('Confirmar detención').click();
+    await linked.getByText('Sincronización detenida.').waitFor();
     await page.getByText('Liberar folios', { exact: true }).click();
     assert.equal(calls.includes('api/delivery-cancel'), false);
     await get('Confirmar liberación').click();

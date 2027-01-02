@@ -3,6 +3,7 @@
 import { visit } from 'jsonc-parser';
 import { githubReference } from './github.mjs';
 import { actionable, assistantFields, workAssistants } from '../work.mjs';
+import { executionStatuses, executionSummaries, executionCountLimit } from '../executions.mjs';
 
 const modern = '2026-07-28';
 const legacy = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -36,6 +37,21 @@ const project = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,49}$' };
 const id = { type: 'string', pattern: '^QA-[0-9]{3}$' };
 const revision = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 const workVersion = { ...revision, minimum: 0 };
+const executionId = {
+  type: 'string',
+  pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$',
+};
+const count = { type: 'integer', minimum: 0, maximum: executionCountLimit };
+const target = { project, id, revision, workVersion };
+const report = {
+  ...target,
+  executionId,
+  sequence: revision,
+  status: { type: 'string', enum: executionStatuses },
+  passed: count,
+  failed: count,
+  skipped: count,
+};
 const read = { type: 'boolean' };
 const page = {
   offset: {
@@ -101,6 +117,25 @@ const tools = [
     properties: { project, id, revision, status: { type: 'string', enum: ['doing', 'blocked', 'verify'] } },
     manage: true,
   },
+  {
+    name: 'qa_start_execution',
+    description:
+      'Registra el inicio de la tarea asignada a este asistente. Antes confirma el objetivo y los permisos con el equipo y revalida revision y workVersion con qa_get_work_context. Devuelve executionId y sequence. Una ejecución terminada requiere otro plan o revisión. No ejecuta código ni cambia el reporte.',
+    properties: target,
+    manage: true,
+    mutation: true,
+    execution: true,
+  },
+  {
+    name: 'qa_report_execution',
+    description:
+      'Informa el avance de tu ejecución con la última sequence recibida. Envía totales actuales de pruebas, sin inventar resultados. Usa running o testing para avances, blocked si necesitas ayuda, review para revisión humana sin fallos y con al menos una prueba correcta al implementar. summary es un código opcional. No publica ni cambia el reporte.',
+    properties: { ...report, summary: { type: 'string', enum: executionSummaries } },
+    required: Object.keys(report),
+    manage: true,
+    mutation: true,
+    execution: true,
+  },
 ];
 
 function describe({ name, description, properties, manage, mutation, required }) {
@@ -135,8 +170,7 @@ const matches = (x, schema) => {
 function validArguments({ properties, manage, required, name }, args) {
   return (
     record(args) &&
-    (!manage || Object.keys(args).length === Object.keys(properties).length) &&
-    (!required || required.every((key) => Object.hasOwn(args, key))) &&
+    (required ?? (manage ? Object.keys(properties) : [])).every((key) => Object.hasOwn(args, key)) &&
     (name !== 'qa_get_work_context' ||
       Object.hasOwn(args, 'revision') === Object.hasOwn(args, 'workVersion')) &&
     Object.entries(args).every(
@@ -295,6 +329,49 @@ function deploymentOf(value) {
   return { environment, state, checkedAt };
 }
 
+// Keep the private timeline, connector lock, actor and all text inside QA.
+function executionOf(value) {
+  const {
+    executionId: run,
+    sequence,
+    revision: rev,
+    workVersion: plan,
+    status,
+    passed,
+    failed,
+    skipped,
+    stale,
+    startedAt,
+    updatedAt,
+  } = value;
+  if (
+    !matches(run, executionId) ||
+    !matches(sequence, revision) ||
+    !matches(rev, revision) ||
+    !matches(plan, workVersion) ||
+    ![...executionStatuses, 'cancelled'].includes(status) ||
+    ![passed, failed, skipped].every((n) => matches(n, count)) ||
+    typeof stale !== 'boolean' ||
+    !instant(startedAt) ||
+    !instant(updatedAt)
+  )
+    throw Error();
+  return {
+    executionId: run,
+    sequence,
+    revision: rev,
+    workVersion: plan,
+    ...assistantFields(value),
+    status,
+    passed,
+    failed,
+    skipped,
+    stale,
+    startedAt,
+    updatedAt,
+  };
+}
+
 function nextStep(t, enabled, deployment) {
   if (!enabled) return 'Proyecto en pausa. Consulta al equipo antes de continuar.';
   if (t.status === 'done') return 'Tarea cerrada. Consulta el historial en QA.';
@@ -306,6 +383,14 @@ function nextStep(t, enabled, deployment) {
   if (deployment?.state === 'success')
     return 'Comprueba el cambio en el ambiente indicado. La aprobación sigue en QA.';
   if (t.prState === 'merged') return 'Confirma el despliegue antes de validar el cambio.';
+  if (t.execution && actionable({ enabled }, t)) {
+    if (t.execution.stale)
+      return 'La ejecución corresponde a una versión anterior. Revisa la nueva asignación.';
+    if (t.execution.status === 'review') return 'El equipo debe revisar los cambios y comprobar las pruebas.';
+    if (['cancelled', 'blocked'].includes(t.execution.status))
+      return 'Coordina el siguiente paso con el equipo. Otra ejecución requiere actualizar el plan.';
+    return 'Hay una ejecución activa. Solo la conexión que la inició puede informar avances.';
+  }
   if (t.developmentState === 'attention') return 'Revisa en QA el cierre sin integración confirmada.';
   if (t.pr) return 'Revisa el PR vinculado con el equipo.';
   if (t.issue) return 'Confirma el repositorio en QA y vincula el PR al Issue.';
@@ -361,6 +446,7 @@ function technical(p, t, origin) {
     workVersion: t.workVersion,
     implementationReady: actionable(p, t),
     ...assistantFields(t),
+    ...(t.execution && { execution: executionOf(t.execution) }),
     enabled: p.enabled,
     status: t.status,
     priority: t.priority || null,
@@ -457,7 +543,7 @@ function complete(data) {
   return { isError: false, structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
 }
 const stale = 'El reporte cambió o ya no está disponible. Actualiza los pendientes antes de continuar.';
-async function execute(tool, args, { origin, snapshot, mark, prepare, me, provider }) {
+async function execute(tool, args, { origin, snapshot, mark, prepare, execution, me, provider }) {
   if (!validArguments(tool, args))
     return failed('Revisa los campos y los valores indicados para esta herramienta.');
   try {
@@ -466,6 +552,10 @@ async function execute(tool, args, { origin, snapshot, mark, prepare, me, provid
     if (tool.name === 'qa_get_work_context') return workContext(await snapshot(args.project), args, origin);
     if (tool.name === 'qa_list_implementation')
       return implementation(await snapshot(args.project, true), args, origin, me, provider);
+    if (tool.execution) {
+      const data = executionOf(await execution(args, tool.name === 'qa_start_execution'));
+      return complete({ project: args.project, id: args.id, ...data });
+    }
     const result = projectRows(await snapshot(), origin);
     if (!tool.manage)
       return complete(list(result, args, tool.name === 'qa_list_projects' ? 'projects' : 'tickets'));
@@ -492,6 +582,14 @@ async function execute(tool, args, { origin, snapshot, mark, prepare, me, provid
     if ((await prepare(args))?.url !== review) throw Error();
     return complete({ ...args, url: review, requiresConfirmation: true, applied: false });
   } catch (e) {
+    if (tool.execution && e?.status === 400)
+      return failed(
+        'Revisa los totales y el resumen. Para solicitar revisión deben quedar cero fallos y, al implementar, al menos una prueba aprobada.',
+      );
+    if (tool.execution && (e?.status === 409 || e?.name === 'TransactionCanceledException'))
+      return failed(
+        'La ejecución cambió, terminó o pertenece a otra conexión. Consulta qa_get_work_context y coordina el siguiente paso con el equipo.',
+      );
     if (e?.status === 409) return failed(stale);
     if (e?.status === 429)
       return failed('Demasiadas consultas. Espera un minuto antes de volver a intentar.');
@@ -595,7 +693,9 @@ export async function teamMcp(context) {
   if (method === 'server/discover' && current)
     return result({ supportedVersions: supported, capabilities, instructions }, true);
   if (method === 'ping') return result({});
-  const allowed = tools.filter((tool) => canWrite === true || !tool.manage);
+  const allowed = tools.filter(
+    (tool) => !tool.manage || (canWrite === true && (!tool.execution || context.canExecute === true)),
+  );
   if (method === 'tools/list') return result({ tools: allowed.map(describe) }, true);
   if (method !== 'tools/call') return unknown();
   const tool = allowed.find((t) => t.name === params.name);

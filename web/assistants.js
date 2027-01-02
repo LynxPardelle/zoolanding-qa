@@ -168,6 +168,13 @@ function connections() {
     ),
   );
   const active = panel('Tus autorizaciones');
+  active.append(
+    el(
+      'p',
+      'Para registrar avances y pruebas, vuelve a conectar el asistente y habilita el registro de ejecuciones. Los permisos anteriores se conservan hasta que los sustituyas o revoques.',
+      'detail',
+    ),
+  );
   if (!session.connections.length) active.append(el('p', 'Aún no has autorizado a un asistente.'));
   for (const link of session.connections) {
     const row = el('div', undefined, 'row');
@@ -175,7 +182,13 @@ function connections() {
       el('strong', link.provider),
       el(
         'span',
-        (link.canWrite ? 'Consulta y gestión' : 'Solo consulta') + ' · Vence ' + date(link.expires),
+        (link.canExecute
+          ? 'Consulta, gestión y registro de ejecuciones'
+          : link.canWrite
+            ? 'Consulta y gestión'
+            : 'Solo consulta') +
+          ' · Vence ' +
+          date(link.expires),
         'detail',
       ),
       button(
@@ -206,7 +219,7 @@ async function consent() {
     ),
     el(
       'p',
-      'Verá números de Issues y PR, además del ambiente y el estado de despliegue que informe GitHub. Estos datos no confirman que el sitio se haya validado.',
+      'Verá números de Issues y PR, además del ambiente y el estado de despliegue que informe GitHub. También verá el asistente asignado, su avance y los totales de pruebas declarados. Estos datos no confirman que el sitio se haya validado.',
     ),
     el(
       'p',
@@ -236,6 +249,13 @@ async function consent() {
         'Permitir que marque mis avisos como leídos o sin leer y prepare cambios de estado. Cada cambio de estado requiere mi confirmación en QA.',
       )
     : null;
+  const execute = write
+    ? checkbox(
+        p,
+        'Permitir también el registro de ejecuciones, avances y pruebas en las tareas asignadas a este asistente. Puede solicitar revisión o señalar un bloqueo. No puede desplegar ni aprobar cambios.',
+      )
+    : null;
+  if (execute) execute.disabled = true;
   const ok = checkbox(p, 'Inicié esta conexión y reconozco el destino mostrado.');
   const decide = async (mode) => {
     const { redirect } = await api('assistant-authorize', { request, mode, version: info.version });
@@ -245,12 +265,22 @@ async function consent() {
     notice.textContent = 'Volviendo al asistente…';
     location.replace(dest.href);
   };
-  const allow = button('Autorizar consulta', () => decide(write?.checked ? 'manage' : 'read'));
+  const allow = button('Autorizar consulta', () =>
+    decide(!write?.checked ? 'read' : execute.checked ? 'execute' : 'manage'),
+  );
   allow.disabled = true;
   ok.onchange = () => (allow.disabled = !ok.checked);
-  if (write)
-    write.onchange = () =>
-      (allow.textContent = write.checked ? 'Autorizar consulta y gestión' : 'Autorizar consulta');
+  if (write) {
+    write.onchange = execute.onchange = () => {
+      execute.disabled = !write.checked;
+      if (execute.disabled) execute.checked = false;
+      allow.textContent = execute.checked
+        ? 'Autorizar consulta, gestión y registro de ejecuciones'
+        : write.checked
+          ? 'Autorizar consulta y gestión'
+          : 'Autorizar consulta';
+    };
+  }
   const row = el('div', undefined, 'row');
   row.append(
     allow,

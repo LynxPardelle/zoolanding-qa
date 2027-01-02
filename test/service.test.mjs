@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { assistantHttp } from '../src/assistants.mjs';
+import { logsWebhook } from '../src/logs-tracking.mjs';
 import { connectionTransaction, exchangeTransaction } from '../src/aws.mjs';
 import { createService } from '../src/service.mjs';
 import { sample, encode } from './jpeg-fixture.mjs';
@@ -159,7 +160,7 @@ function fixture(
       }
       events.push(structuredClone(event));
     },
-    async save(record, session, grant, event, registryVersion, shot) {
+    async save(record, session, grant, event, registryVersion, shot, tracking) {
       const membership = rows.get(key(grant));
       const active = rows.get(key(session));
       const version = rows.get(key(record))?.version ?? 0;
@@ -204,6 +205,24 @@ function fixture(
         const tx = boardTransaction('fixture', record, session, grant, event, registryVersion, shot);
         assert.ok(tx.TransactItems.some((r) => r.Put?.Item === shot));
         rows.set(key(shot), structuredClone(shot));
+      }
+      if (tracking || session.watch) {
+        const { TransactItems } = boardTransaction(
+          'fixture',
+          record,
+          session,
+          grant,
+          event,
+          registryVersion,
+          shot,
+          tracking,
+        );
+        assert.ok(TransactItems.some((item) => item.ConditionCheck?.Key.sk === 'PILOT_WINDOW'));
+        assert.ok(TransactItems.some((item) => item.ConditionCheck?.Key.sk === REGISTRY.sk));
+        for (const { Put, Delete } of TransactItems) {
+          if (Put?.Item.sk === 'HOOK') await store.put(Put.Item);
+          if (Delete?.Key.sk === 'HOOK') await store.drop(Delete.Key);
+        }
       }
       rows.set(key(record), structuredClone({ ...record, version: version + 1 }));
       events.push(structuredClone(event));
@@ -2885,11 +2904,15 @@ test('gateway payloads require canonical base64, valid UTF-8 and the same 16 KiB
 for (const [provider, uri, mode] of [
   ['ChatGPT', 'https://chatgpt.com/connector_platform_oauth_redirect', 'manage'],
   ['Claude', 'https://claude.ai/api/mcp/auth_callback', 'manage'],
+  ['Claude', 'https://claude.ai/api/mcp/auth_callback', 'execute'],
   ['Gemini', 'https://oauth-redirect.googleusercontent.com/r/example-project', 'read'],
   ['Gemini CLI', 'http://localhost:57003/oauth/callback', 'manage'],
 ])
   test(
-    provider + ' authorization is bounded by subject, permissions, issuer, resource and current grant',
+    provider +
+      ' ' +
+      mode +
+      ' authorization is bounded by subject, permissions, issuer, resource and current grant',
     async () => {
       const f = await administration();
       const { id } = await f.post(await f.login('one'));
@@ -2933,6 +2956,16 @@ for (const [provider, uri, mode] of [
       await f.call('assistant-inspect', await f.login('one'), { request }, { code: 403 });
       const data = await inspect({}, 200);
       assert.equal(data.provider, provider);
+      await f.call(
+        'assistant-authorize',
+        f.manager,
+        {
+          request: new URLSearchParams({ ...params, scope: 'qa.read' }).toString(),
+          version: data.version,
+          mode: 'execute',
+        },
+        { code: 400 },
+      );
       const allow = async (mode) =>
         new URL(
           (await f.call('assistant-authorize', f.manager, { request, version: data.version, mode })).redirect,
@@ -2977,7 +3010,8 @@ for (const [provider, uri, mode] of [
         assert.ok(!r.body.includes(report.expected));
         return JSON.parse(r.body).result;
       };
-      assert.equal((await tools(token.access_token)).tools.length, mode === 'read' ? 4 : 6);
+      const toolCount = mode === 'read' ? 4 : mode === 'execute' ? 8 : 6;
+      assert.equal((await tools(token.access_token)).tools.length, toolCount);
       await workRepos(f);
       await f.call('work-save', f.manager, {
         ...workInput,
@@ -3024,7 +3058,7 @@ for (const [provider, uri, mode] of [
       const missing = await tools(token.access_token, 'qa_get_work_context', { project: 'absent', id });
       assert.equal(missing.isError, true);
       const inputs = { project, id, revision: 1 };
-      if (mode === 'manage') {
+      if (mode !== 'read') {
         const mark = await tools(token.access_token, 'qa_mark_read', { ...inputs, read: true });
         assert.equal(mark.structuredContent.ok, true);
         assert.equal((await teamGet(f, 'team')).projects[0].tickets[0].read, true);
@@ -3036,11 +3070,104 @@ for (const [provider, uri, mode] of [
         assert.equal((await teamGet(f, 'team')).projects[0].tickets[0].read, false);
       }
       const renewal = { grant_type: 'refresh_token', refresh_token: token.refresh_token };
+      const target = { ...inputs, workVersion: 1 };
+      const transactions = [];
+      const save = f.store.save;
+      f.store.save = async (...args) => {
+        if (args[3].executionId) transactions.push(boardTransaction('fixture', ...args).TransactItems);
+        return save(...args);
+      };
+      const start = await tools(token.access_token, 'qa_start_execution', target);
+      if (mode !== 'execute') {
+        assert.equal(start, undefined);
+        assert.equal((await workItem(f)).execution, undefined);
+      }
       const next = await exchange(renewal);
       await exchange(renewal, 400);
-      assert.equal((await tools(next.access_token)).tools.length, mode === 'read' ? 4 : 6);
+      assert.equal((await tools(next.access_token)).tools.length, toolCount);
       const [link] = (await teamGet(f, 'assistants')).connections;
+      assert.equal(link.canExecute === true, mode === 'execute');
+      if (mode === 'execute') {
+        assert.equal(start.isError, false);
+        const { executionId, sequence } = start.structuredContent;
+        assert.equal(sequence, 1);
+        assert.equal(start.structuredContent.status, 'running');
+        const again = await tools(next.access_token, 'qa_start_execution', target);
+        assert.deepEqual(start, again);
+        const reportInput = {
+          ...target,
+          executionId,
+          sequence,
+          status: 'testing',
+          passed: 3,
+          failed: 1,
+          skipped: 2,
+          summary: 'test_failure',
+        };
+        const progress = (patch) =>
+          tools(next.access_token, 'qa_report_execution', { ...reportInput, ...patch });
+        assert.equal((await progress({ summary: 'Private details' })).isError, true);
+        assert.equal((await progress({ workVersion: 0 })).isError, true);
+        const testing = await progress();
+        assert.equal(testing.structuredContent.sequence, 2);
+        assert.deepEqual(await progress(), testing);
+        assert.equal((await progress({ passed: 5 })).isError, true);
+        const { execution } = await workItem(f);
+        assert.equal(execution.sequence, 2);
+        assert.equal(execution.assistant, provider);
+        assert.equal(execution.failed, 1);
+        assert.equal(execution.history.length, 2);
+        assert.match(execution.summary, /fallos/);
+        assert.ok(!Object.hasOwn(execution, 'owner'));
+        const context = await tools(next.access_token, 'qa_get_work_context', target);
+        const tasks = await tools(next.access_token, 'qa_list_implementation', { assistant: 'current' });
+        for (const projection of [
+          context.structuredContent.execution,
+          tasks.structuredContent.tasks[0].execution,
+        ]) {
+          assert.equal(projection.status, 'testing');
+          assert.equal(projection.sequence, 2);
+          for (const name of ['history', 'owner', 'summary']) assert.ok(!Object.hasOwn(projection, name));
+        }
+        const reporter = await f.login('one');
+        assert.equal((await f.list(reporter))[0].execution, undefined);
+        assert.equal((await teamGet(f, 'team')).projects[0].tickets[0].execution, undefined);
+        assert.equal((await f.list(f.manager))[0].status, 'new');
+        const cancel = { ...target, executionId, sequence: 2 };
+        for (const other of [reporter, await f.login('ops')])
+          await f.call('execution-cancel', other, cancel, { code: 403 });
+        await f.call('execution-cancel', f.manager, cancel, { headers: { 'x-qa-csrf': 'wrong' }, code: 403 });
+        await f.call('execution-cancel', f.manager, { ...cancel, sequence: 1 }, { code: 409 });
+        assert.deepEqual(await f.call('execution-cancel', f.manager, cancel), { ok: true });
+        assert.deepEqual(await f.call('execution-cancel', f.manager, cancel), { ok: true });
+        assert.equal((await workItem(f)).execution.status, 'cancelled');
+        assert.equal((await progress({ sequence: 2 })).isError, true);
+        assert.equal((await tools(next.access_token, 'qa_start_execution', target)).isError, true);
+        assert.equal(transactions.length, 3);
+        const [access, member, connection] = transactions[0].map((x) => x.ConditionCheck);
+        assert.equal(access.Key.sk, 'ACCESS');
+        assert.match(access.ConditionExpression, /contains/);
+        assert.ok(Object.values(access.ExpressionAttributeValues).includes('qa.manage'));
+        assert.ok(Object.values(member.ExpressionAttributeNames).includes('manageLandings'));
+        assert.equal(connection.Key.sk, provider);
+        assert.ok(Object.values(connection.ExpressionAttributeNames).includes('canExecute'));
+        for (const [i, tx] of transactions.entries()) {
+          const event = tx.find((op) => op.Put?.Item.executionId)?.Put;
+          assert.equal(event.Item.sk, 'EXECUTION#' + executionId + '#' + (i + 1));
+          assert.ok(event.Item.ttl > seconds());
+          assert.ok(!Object.hasOwn(event.Item, 'summary'));
+          assert.match(event.ConditionExpression, /attribute_not_exists/);
+        }
+        const restricted = await exchange({
+          grant_type: 'refresh_token',
+          refresh_token: next.refresh_token,
+          scope: 'qa.read',
+        });
+        assert.equal((await tools(restricted.access_token)).tools.length, 4);
+        assert.equal(await tools(restricted.access_token, 'qa_start_execution', target), undefined);
+      }
       await f.call('assistant-revoke', f.manager, { provider, version: link.version });
+      await tools(next.access_token, 'qa_start_execution', target, 401);
       await tools(next.access_token, 'qa_get_work_context', { project, id }, 401);
       await tools(next.access_token, 'qa_list_implementation', {}, 401);
       await tools(next.access_token, null, null, 401);
@@ -3573,4 +3700,188 @@ test('delivery operations enforce roles, project boundaries, current revisions, 
   const long = { ...prepare, refs: [refs[1]], summary: '漢'.repeat(4500), changes: ['Legibilidad'] };
   const group = (await request('prepare', long)).delivery;
   assert.equal((await request('copy', { id: group.id })).copy.summary, long.summary);
+});
+
+async function trackedDelivery(mode = 'both') {
+  const context = await approvedGroup();
+  const { prepare, request, receipt, f } = context;
+  const {
+    delivery: { id },
+  } = await request('prepare', prepare);
+  const { watch, delivery } = await request('sync', { id, receipt, automatic: mode, watchId: '' });
+  const hook = (key, body, extra = {}, deps = {}) =>
+    logsWebhook(
+      { stage: 'testing', store: f.store, ...deps },
+      {
+        headers: { 'content-type': 'application/json', 'x-qa-watch': key },
+        requestContext: { http: { method: 'POST', sourceIp: 'local' } },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+        ...extra,
+      },
+    );
+  const { published, ...data } = receipt;
+  const release = { kind: 'release', ...data };
+  const publication = {
+    kind: 'publication',
+    orgId: receipt.orgId,
+    projectId: receipt.projectId,
+    releaseId: receipt.releaseId,
+    revision: 1,
+    publicationVersion: 1,
+    published: true,
+  };
+  const current = async () => (await context.projectRow()).deliveries.find((d) => d.id === id);
+  return { ...context, hook, watch, delivery, id, release, publication, current };
+}
+
+test('automatic delivery notices are scoped, deduplicated and joined by accepted revision', async () => {
+  const { f, current, hook, watch, delivery, release, publication } = await trackedDelivery();
+  const { publicationKey: p, releaseKey: r } = watch;
+  const before = await f.list(f.reporter);
+  const mails = f.sent.length;
+  assert.notEqual(p, r);
+  assert.ok(watch.expiresAt <= seconds() + 7200);
+  assert.equal(delivery.tracking.publication, true);
+  assert.equal(await hook(p, release), 403);
+  assert.equal(await hook(r, publication), 403);
+  assert.equal(await hook(r, { ...release, orgId: 'another' }), 403);
+  assert.equal(await hook(p, { ...publication, releaseId: 'another' }), 403);
+  assert.equal(await hook(r, { ...release, published: null }), 400);
+  assert.equal(await hook(r, { ...release, published: true }), 400);
+  assert.equal(await hook(r, { ...release, summary: 'unwanted' }), 400);
+  assert.equal(await hook(r, JSON.stringify(release).replace('{', '{"kind":"release",')), 400);
+  assert.equal(await hook(p, { ...publication, publicationVersion: 0 }), 400);
+  assert.equal(await hook(p, publication, { cookies: ['a=b'] }), 400);
+  assert.equal(await hook(p, publication, { rawQueryString: 'x=1' }), 400);
+  assert.equal(await hook(p, publication, {}, { stage: 'development' }), 404);
+  assert.equal(await hook(r, release), 200);
+  assert.equal(await hook(p, publication), 200);
+  const captured = await current();
+  assert.ok(captured.tracking.releaseAt && captured.tracking.publicationAt);
+  assert.equal(captured.receipt.published, null);
+  assert.equal(captured.history.length, 1);
+  const accepted = { ...release, status: 'accepted', version: 3 };
+  const save = f.store.save;
+  let races = 0;
+  f.store.save = async (...args) => {
+    if (races++ === 0) throw Object.assign(new Error(), { name: 'TransactionCanceledException' });
+    return save(...args);
+  };
+  assert.equal(await hook(r, accepted), 200);
+  assert.equal(races, 2);
+  assert.equal((await current()).receipt.published, true);
+  const count = f.events.length;
+  assert.equal(await hook(r, accepted), 200);
+  assert.equal(await hook(p, publication), 200);
+  assert.equal(await hook(r, release), 200);
+  assert.equal(await hook(p, { ...publication, publicationVersion: 0, published: false }), 200);
+  assert.equal(f.events.length, count);
+  assert.equal(await hook(r, { ...accepted, status: 'draft' }), 409);
+  assert.equal(await hook(p, { ...publication, published: false }), 409);
+  assert.equal(await hook(p, { ...publication, publicationVersion: 2, published: false }), 200);
+  const final = await current();
+  assert.equal(final.receipt.published, false);
+  assert.equal(final.history.length, 3);
+  assert.equal(final.history.at(-1).automatic, true);
+  for (const secret of [p, r, hash(p), hash(r)])
+    assert.ok(!JSON.stringify([final, f.events]).includes(secret));
+  assert.equal(f.sent.length, mails);
+  assert.deepEqual(await f.list(f.reporter), before);
+});
+
+test('rotation, pause and stop fence old automatic credentials independently of the editor', async () => {
+  const { f, hook, watch, delivery, id, receipt, request, release, current } = await trackedDelivery();
+  const { releaseKey: r, publicationKey: p } = watch;
+  await request('sync', { id, receipt, automatic: 'both', watchId: '' }, 409);
+  const watchId = delivery.tracking.id;
+  const replacement = await request('sync', { id, receipt, automatic: 'release', watchId });
+  assert.equal(replacement.watch.publicationKey, undefined);
+  await request('stop', { id, watchId }, 409);
+  for (const key of [r, p])
+    assert.equal(await f.store.get({ pk: 'LOC-WATCH#' + hash(key), sk: 'HOOK' }), undefined);
+  assert.equal(await hook(r, release), 403);
+  const fresh = replacement.watch.releaseKey;
+  const registry = await f.store.get(REGISTRY);
+  registry.projects.find((p) => p.id === project).enabled = false;
+  await f.store.put(registry);
+  assert.equal(await hook(fresh, release), 409);
+  await request('stop', { id, watchId: replacement.delivery.tracking.id });
+  registry.projects.find((p) => p.id === project).enabled = true;
+  await f.store.put(registry);
+  assert.equal(await hook(fresh, release), 403);
+  assert.equal((await current()).tracking, undefined);
+  assert.equal((await current()).history.length, 1);
+});
+test('manager authorization, expiration and ticket revision are rechecked on every notice', async () => {
+  const { f, hook, watch, release } = await trackedDelivery('release');
+  const key = watch.releaseKey;
+  const row = await f.store.get({ pk: 'LOC-WATCH#' + hash(key), sk: 'HOOK' });
+  const grant = await f.store.get({ pk: rootPk, sk: 'MEMBER#' + row.sub });
+  for (const patch of [
+    { webOnly: true },
+    { active: false },
+    { manageLandings: false },
+    { grantVersion: randomUUID() },
+    { ttl: seconds() },
+  ]) {
+    await f.store.put({ ...grant, ...patch });
+    assert.equal(await hook(key, release), 403);
+  }
+  await f.store.put(grant);
+  await f.store.put({ ...row, ttl: seconds() });
+  assert.equal(await hook(key, release), 403);
+  await f.store.put(row);
+  const board = await f.store.get({ pk: row.boardPk, sk: 'BOARD' });
+  await f.call('update', f.manager, { ...internal, id: board.tickets[0].id, status: 'doing', revision: 5 });
+  assert.equal(await hook(key, release), 409);
+});
+
+test('a hook granted by a permanent manager still requires the active Cognito identity', async () => {
+  const { f, hook, watch, release } = await trackedDelivery('release');
+  const key = watch.releaseKey;
+  const row = await f.store.get({ pk: 'LOC-WATCH#' + hash(key), sk: 'HOOK' });
+  const grant = await f.store.get({ pk: rootPk, sk: 'MEMBER#' + row.sub });
+  const permanent = { permanent: true, username: 'qa-demo' };
+  delete grant.ttl;
+  await f.store.put({ ...grant, ...permanent });
+  await f.store.put({ ...row, ...permanent });
+  assert.equal(await hook(key, release, {}, { auth: { current: async () => undefined } }), 403);
+  assert.equal(
+    await hook(
+      key,
+      release,
+      {},
+      { auth: { current: async (name) => (name === permanent.username ? row.sub : null) } },
+    ),
+    200,
+  );
+});
+
+test('manual acceptance consumes an early publication and a later release hook respects explicit withdrawal', async () => {
+  const { id, receipt, request, current, watch, hook, publication, release } = await trackedDelivery();
+  const released = { ...release, version: 3, status: 'accepted' };
+  const accepted = { ...receipt, version: 3, status: 'accepted' };
+  assert.equal(await hook(watch.publicationKey, publication), 200);
+  assert.equal((await current()).receipt.published, null);
+  await request('sync', { id, receipt: accepted });
+  assert.equal((await current()).receipt.published, true);
+  assert.equal(await hook(watch.releaseKey, released), 200);
+  assert.equal((await current()).receipt.published, true);
+  await request('sync', { id, receipt: { ...accepted, published: false } });
+  assert.equal(await hook(watch.releaseKey, released), 200);
+  assert.equal(await hook(watch.publicationKey, publication), 200);
+  const final = await current();
+  assert.equal(final.receipt.published, false);
+  assert.equal(final.history.length, 3);
+});
+test('early publication stays private until the correct release revision is accepted', async () => {
+  const { id, receipt, request, current, watch, hook, publication } = await trackedDelivery();
+  assert.equal(await hook(watch.publicationKey, { ...publication, revision: 2 }), 200);
+  await request('sync', { id, receipt: { ...receipt, version: 2, status: 'pending_review' } });
+  assert.equal((await current()).receipt.published, null);
+  const next = { ...receipt, revision: 2, version: 3, digest: hash('new revision') };
+  await request('sync', { id, receipt: next });
+  assert.equal((await current()).receipt.published, null);
+  await request('sync', { id, receipt: { ...next, version: 4, status: 'accepted' } });
+  assert.equal((await current()).receipt.published, true);
 });
