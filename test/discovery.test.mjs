@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { discover } from '../src/discovery.mjs';
+import { discover, testingPage } from '../src/discovery.mjs';
 import { configure } from '../src/landings.mjs';
 import { Refusal } from '../src/validation.mjs';
 
@@ -35,6 +35,106 @@ const fixture = (route = root, items = []) => ({
 });
 const response = (value) => async () => Response.json(value);
 const rejected = (status) => (error) => error instanceof Refusal && error.status === status;
+
+const version = 'test-' + 'a'.repeat(40) + '-123-2';
+const release = (route) => ({ ...fixture(route), versionId: version });
+const html = (text) => new Response(text, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+const state = (json) =>
+  html('<html><script id="ng-state" type="application/json">' + json + '</script></html>');
+const rendered = (...bundles) =>
+  state(JSON.stringify(Object.fromEntries(bundles.map((data, i) => ['zlp-runtime-bundle:' + i, data]))));
+const preview =
+  (response, page = release(other)) =>
+  async (url) => {
+    if (url.origin === landingOrigin) return response;
+    return Response.json(url.searchParams.get('path') === '/' ? release(root) : page);
+  };
+
+test('testingPage verifies the selected route at its trusted TEST origin without forwarding QA data', async () => {
+  const request = preview(rendered(release(other)));
+  const calls = [];
+  const result = await testingPage(shop, async (url, init) => {
+    calls.push({ url, init });
+    return request(url);
+  });
+  assert.deepEqual(result, { version, rendered: true });
+  assert.deepEqual(
+    calls.map(({ url }) => url.href).sort(),
+    [
+      ...['/', shop.path].map(
+        (path) =>
+          runtimeBase + '/runtime-bundle?' + new URLSearchParams({ domain, path, environment: 'test' }),
+      ),
+      landingOrigin + shop.path + '?draftDomain=' + domain,
+    ].sort(),
+  );
+  const signal = calls[0].init.signal;
+  assert.ok(signal instanceof AbortSignal);
+  for (const { init } of calls) {
+    assert.equal(init.signal, signal);
+    assert.deepEqual(init, {
+      method: 'GET',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      signal,
+    });
+  }
+});
+
+test('testingPage never fetches HTML for a route missing from the public catalog', async () => {
+  const calls = [];
+  await assert.rejects(
+    testingPage({ ...shop, path: '/unknown' }, async (url) => {
+      calls.push(url.href);
+      return Response.json(release(root));
+    }),
+    rejected(404),
+  );
+  assert.deepEqual(calls, [
+    runtimeBase + '/runtime-bundle?' + new URLSearchParams({ domain, path: '/', environment: 'test' }),
+  ]);
+});
+
+test('testingPage rejects a different route, draft, page ID or release in any SSR bundle', async () => {
+  const page = release(other);
+  for (const [bad, status] of [
+    [release(root), 404],
+    [{ ...page, domain: 'different.example.test' }, 404],
+    [release({ ...other, pageId: 'another' }), 409],
+    [{ ...page, versionId: version.slice(0, -1) + '1' }, 409],
+  ])
+    await assert.rejects(testingPage(shop, preview(rendered(page, bad))), rejected(status));
+  await assert.rejects(testingPage(shop, preview(rendered(page), release(root))), rejected(404));
+});
+
+test('testingPage distinguishes an unrendered shell from a verified SSR release', async () => {
+  for (const shell of [html('<html><app-root></app-root></html>'), state('{"unrelated":true}')]) {
+    assert.deepEqual(await testingPage(home, preview(shell)), { version, rendered: false });
+  }
+});
+
+test('testingPage rejects unusable release evidence without exposing upstream content', async () => {
+  for (const response of [
+    Response.json(release(other)),
+    new Response(null, { status: 302, headers: { location: 'https://other.example.test' } }),
+    html('private error'),
+    state('private error'),
+    state('null'),
+    state('[]'),
+  ])
+    await assert.rejects(
+      testingPage(shop, preview(response)),
+      (error) => rejected(502)(error) && !/private|https:/.test(error.message),
+    );
+  for (const versionId of [undefined, '', 123, 'x'.repeat(181)]) {
+    await assert.rejects(
+      testingPage(shop, preview(html('<html></html>'), { ...release(other), versionId })),
+      rejected(502),
+    );
+  }
+});
 
 test('uses only a trusted TEST endpoint and a single deadline for home and public page', async () => {
   const paths = [];
@@ -89,9 +189,9 @@ test('refuses untrusted settings and unsafe paths before contacting any origin',
     ...['localhost', '127.0.0.1', 'private.local', domain + '?t', landingOrigin].map((domain) => ({
       domain,
     })),
-    ...['', null, '//host', '/a?x', '/a#b', '/:id', '/admin', '/configurar-mfa', '/account'].map(
-      (path) => ({ path }),
-    ),
+    ...['', null, '//host', '/a?x', '/a#b', '/:id', '/admin', '/configurar-mfa', '/account'].map((path) => ({
+      path,
+    })),
   ])
     await assert.rejects(
       discover({ ...options, ...invalid }, async () => {
@@ -166,9 +266,7 @@ test('rejects aliases, inactive, missing or mismatched routes and cross-site pay
   const changed = fixture(other);
   changed.siteConfig.routes[1].auth = { required: true };
   await assert.rejects(
-    discover(shop, async (url) =>
-      Response.json(url.searchParams.get('path') === '/' ? fixture() : changed),
-    ),
+    discover(shop, async (url) => Response.json(url.searchParams.get('path') === '/' ? fixture() : changed)),
     rejected(404),
   );
 });

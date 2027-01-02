@@ -3,6 +3,7 @@ import { hash, denied, ensure, exact, Refusal } from './validation.mjs';
 import { REGISTRY, rootPk } from './landings.mjs';
 import { permanentAdmin } from './administrator.mjs';
 import { usableAddress } from './invitation.mjs';
+import { addressKey, validLink } from './portal-auth.mjs';
 
 const now = () => Math.floor(Date.now() / 1000);
 const expired = 'El código venció o ya no está disponible. Solicita otro.';
@@ -26,7 +27,7 @@ export async function preferences(ctx, input) {
   const [active, pending] = await Promise.all([store.get(address), store.get(challenge)]);
   const canConfirm = current(pending, session) && pending.attempts < 5;
   if (!input) {
-    const enabled = manager ? await validRecipient(ctx, active, 'team') : current(active, session);
+    const enabled = manager ? !!(await recipientGrant(ctx, active, 'team')) : current(active, session);
     return {
       scope,
       active: enabled,
@@ -115,7 +116,7 @@ export async function preferences(ctx, input) {
   return { ok: true };
 }
 
-async function validRecipient({ store, pk, auth }, row, owner) {
+async function recipientGrant({ store, pk, auth }, row, owner) {
   if (!row || !usableAddress(row.email) || !row.sub || !row.grantVersion || !(row.ttl > now())) return false;
   const team = owner === 'team';
   if (!team && hash(pk + '#' + row.sub) !== owner) return false;
@@ -131,22 +132,25 @@ async function validRecipient({ store, pk, auth }, row, owner) {
     return (
       team &&
       permanentAdmin(grant, 'testing', row.sub, grant.username) &&
-      (await auth.current(grant.username)) === row.sub
+      (await auth.current(grant.username)) === row.sub &&
+      grant
     );
-  return Number.isSafeInteger(grant.ttl) && grant.ttl > now();
+  return Number.isSafeInteger(grant.ttl) && grant.ttl > now() && grant;
 }
 
 // Only the commit winner reaches this path. Never forward ticket content or attempt
 // a second send after an ambiguous SES result.
-export async function deliver(ctx, { action, id, status, owner, priorStatus }) {
-  if (owner === 'integration' || !ctx.site.enabled || !ctx.notify) return;
+export async function deliver(ctx, { action, id, status, owner, priorStatus, revision }) {
+  const approval = action === 'update' && status === 'awaiting';
+  if (owner === 'integration' || !ctx.site.enabled || !ctx.notify) return approval ? 'skipped' : undefined;
+  if (approval && (owner === 'team' || !Number.isSafeInteger(revision) || revision < 1)) return 'skipped';
   const recipients = [];
   if (action === 'report') recipients.push(['team', 'report'], [owner, 'receipt']);
   if (action === 'decision') recipients.push(['team', status === 'done' ? 'approved' : 'changes']);
   if (action === 'answer') recipients.push(['team', 'answer']);
   if (action === 'ask') recipients.push([owner, 'ask']);
   if (action === 'update' && status !== priorStatus) recipients.push([owner, 'status']);
-  await Promise.allSettled(
+  const results = await Promise.allSettled(
     recipients.map(async ([recipient, kind]) => {
       const { store, registry, site, pk, notify } = ctx;
       const [key] = keys(pk, recipient);
@@ -157,25 +161,55 @@ export async function deliver(ctx, { action, id, status, owner, priorStatus }) {
         const scope = recipient === 'team' ? 'team' : 'client';
         await store.limit('EVENT#SITE#' + hash(pk), 90);
         await store.limit('EVENT#MAIL#' + hash(first.email.toLowerCase()), 60, 3600);
-        const [latest, config, window] = await Promise.all([
+        const [latest, config, window, board, directory] = await Promise.all([
           store.get(key),
           store.get(REGISTRY),
           store.get({ pk, sk: 'PILOT_WINDOW' }),
+          approval && store.get({ pk, sk: 'BOARD' }),
+          approval && registry.clientPortal === true && store.get(addressKey(first.email)),
         ]);
+        const member = await recipientGrant(ctx, latest, recipient);
         if (
+          !member ||
           !window ||
-          window.endsAt <= now() ||
+          !(window.endsAt > now()) ||
           latest?.version !== first.version ||
           config?.version !== registry.version ||
           config?.followup !== true ||
-          !(await validRecipient(ctx, latest, recipient))
-        )
+          (approval &&
+            (config.invitations !== true ||
+              latest.email !== first.email ||
+              latest.sub !== first.sub ||
+              board?.ttl !== window.endsAt ||
+              board?.owners?.[id] !== owner ||
+              !board.tickets.some((t) => t.id === id && t.status === status && t.revision === revision)))
+        ) {
+          unconfirmed = undefined;
           return;
-        await notify({ kind, scope, email: latest.email, domain: site.domain, project: site.id, id, status });
+        }
+        const linked =
+          approval &&
+          config.clientPortal === true &&
+          directory?.ttl > now() &&
+          Array.isArray(directory.links) &&
+          directory.links.some((link) => link?.project === site.id && validLink(link, member, now()));
+        await notify({
+          kind,
+          scope,
+          email: latest.email,
+          domain: site.domain,
+          project: site.id,
+          id,
+          status,
+          ...(linked && { reviewRevision: revision }),
+        });
         unconfirmed = false;
+        return 'sent';
       } finally {
-        if (unconfirmed || first.unconfirmed) await store.delivery(key, first.version, unconfirmed);
+        if (unconfirmed !== undefined && (unconfirmed || first.unconfirmed))
+          await store.delivery(key, first.version, unconfirmed).catch(() => {});
       }
     }),
   );
+  if (approval) return results[0]?.status === 'rejected' ? 'unconfirmed' : (results[0]?.value ?? 'skipped');
 }

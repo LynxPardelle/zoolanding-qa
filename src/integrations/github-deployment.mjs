@@ -3,10 +3,12 @@ import { withRepository } from './github-app.mjs';
 
 // Read a single deployment of the exact merged commit. Do not infer a rollout
 // from a branch, a tag, a successful CI run or an artifact-only release.
-const query =
+const query = (testingOnly) =>
   'query QaPullDeployment($owner:String!, $name:String!, $number:Int!) {' +
   ' repository(owner:$owner,name:$name){ nameWithOwner isPrivate pullRequest(number:$number){' +
-  ' number state mergedAt mergeCommit { oid deployments(first:1,orderBy:{field:CREATED_AT,direction:DESC}){' +
+  ' number state mergedAt mergeCommit { oid deployments(first:1,' +
+  (testingOnly ? 'environments:["test","testing","tst"],' : '') +
+  'orderBy:{field:CREATED_AT,direction:DESC}){' +
   ' nodes{commitOid task environment createdAt latestStatus{environment state createdAt logUrl}} } } } } }';
 
 const same = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
@@ -44,7 +46,7 @@ export function deploymentView(value) {
 
 // Keep the PR result even if the additional evidence is missing or out of budget.
 // Never request a URL returned by GitHub, nor retry without the installation grant.
-export async function deploymentForPull(repo, number, fetchImpl, { token, deadline }) {
+async function inspectRun(repo, number, fetchImpl, { token, deadline }, testingOnly = false) {
   try {
     if (!token || deadline.aborted) return;
     const bounded = AbortSignal.any([deadline, AbortSignal.timeout(3000)]);
@@ -52,7 +54,7 @@ export async function deploymentForPull(repo, number, fetchImpl, { token, deadli
     const response = await githubRequest('https://api.github.com/graphql', fetchImpl, {
       token,
       deadline: bounded,
-      body: { query, variables: { owner, name, number } },
+      body: { query: query(testingOnly), variables: { owner, name, number } },
     });
     const result = response?.data?.repository;
     const pr = result?.pullRequest;
@@ -108,10 +110,32 @@ export async function deploymentForPull(repo, number, fetchImpl, { token, deadli
     const branchStage = run.head_branch === 'main' ? 'production' : run.head_branch;
     if (!file || environment(file[1] ?? branchStage) !== target) return;
     const state = outcome(latest.state, run);
-    if (state) return { environment: target, state, checkedAt: new Date().toISOString() };
+    if (state)
+      return {
+        environment: target,
+        state,
+        checkedAt: new Date().toISOString(),
+        sha: commit.oid,
+        run: run.id,
+        attempt: run.run_attempt,
+      };
   } catch {
     return;
   }
+}
+
+export async function deploymentForPull(repo, number, fetchImpl, access) {
+  return deploymentView(await inspectRun(repo, number, fetchImpl, access));
+}
+
+// Release identity stays server-side. A later production run cannot stand in for TEST.
+export async function testingRun(url, repos, config, fetchImpl = fetch) {
+  const { repo, number } = githubReference(url, 'pr', repos);
+  return withRepository(config, repo, fetchImpl, AbortSignal.timeout(6200), async (access) => {
+    const record = await inspectRun(repo, number, fetchImpl, access, true);
+    if (record?.environment === 'testing' && Number.isSafeInteger(record.attempt) && record.attempt > 0)
+      return { state: record.state, version: 'test-' + record.sha + '-' + record.run + '-' + record.attempt };
+  });
 }
 
 export async function installedPull(url, repos, config, fetchImpl = fetch) {

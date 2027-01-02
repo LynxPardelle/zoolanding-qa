@@ -4,6 +4,7 @@ import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { REGISTRY, compiled } from '../src/landings.mjs';
 import { githubTransaction, runGithub, scheduledGithub } from '../src/github-sync.mjs';
 import { githubWebhook } from '../src/github-settings.mjs';
+import { testingRun } from '../src/integrations/github-deployment.mjs';
 import { changeWork, workFields } from '../src/work.mjs';
 
 const exposed = 'Example/Public';
@@ -243,6 +244,89 @@ function deployFixture() {
   };
   return { ...f, board, site, window, repository, entry, last, run, reads: () => reads };
 }
+
+const checkTesting = (f) => testingRun(url(selected, 14, 'pr'), [selected], config, f.deps.githubFetch);
+
+test('testingRun requests only the latest TEST deployment and identifies the exact merge, run and attempt', async () => {
+  const f = deployFixture();
+  const queries = [];
+  const graph = f.app.graph;
+  f.app.graph = (number, query) => {
+    queries.push(query);
+    return graph(number, query);
+  };
+  for (const [attempt, env] of [
+    [1, 'tst'],
+    [2, 'test'],
+    [3, 'testing'],
+  ]) {
+    f.run.run_attempt = attempt;
+    f.entry.environment = f.last.environment = env;
+    assert.deepEqual(await checkTesting(f), {
+      state: 'success',
+      version: 'test-' + f.run.head_sha + '-123-' + attempt,
+    });
+  }
+  assert.equal(f.reads(), 3);
+  assert.equal(queries.length, 3);
+  for (const query of queries) {
+    assert.match(query, /deployments\(first:1,/);
+    assert.match(query, /environments:\["test","testing","tst"\]/);
+    assert.match(query, /field:CREATED_AT,direction:DESC/);
+  }
+});
+
+test('testingRun keeps a failed or unfinished rollout distinct from a successful release', async () => {
+  const f = deployFixture();
+  f.run.run_attempt = 2;
+  for (const [status, runStatus, conclusion, state] of [
+    ['IN_PROGRESS', 'in_progress', null, 'pending'],
+    ['SUCCESS', 'in_progress', null, 'pending'],
+    ['FAILURE', 'completed', 'failure', 'failure'],
+  ]) {
+    f.last.state = status;
+    Object.assign(f.run, { status: runStatus, conclusion });
+    assert.deepEqual(await checkTesting(f), { state, version: 'test-' + f.run.head_sha + '-123-2' });
+  }
+});
+
+test('testingRun refuses other environments, incomplete attempts and unverified PRs', async () => {
+  for (const alter of [
+    ...['production', 'development'].map((env) => (f) => {
+      f.entry.environment = f.last.environment = env;
+      f.run.path = '.github/workflows/deploy-' + env + '.yml';
+    }),
+    ...[undefined, 0, -1, 1.5, '2', Number.MAX_SAFE_INTEGER + 1].map(
+      (value) => (f) => (f.run.run_attempt = value),
+    ),
+    (f) => (f.repository.pullRequest.state = 'OPEN'),
+    (f) => (f.repository.isPrivate = true),
+    (f) => (f.entry.commitOid = 'b'.repeat(40)),
+    (f) => (f.run.head_sha = 'b'.repeat(40)),
+    (f) => (f.run.conclusion = 'failure'),
+    (f) => (f.app.graph = () => Response.json({ errors: [{}] })),
+  ]) {
+    const f = deployFixture();
+    f.run.run_attempt = 1;
+    alter(f);
+    assert.equal(await checkTesting(f), undefined, alter.toString());
+  }
+});
+
+test('testingRun requires an authorized PR and never retries without an installation grant', async () => {
+  const f = deployFixture();
+  for (const link of [url(exposed, 14, 'pr'), url(selected, 14)]) {
+    await assert.rejects(testingRun(link, [selected], config, f.deps.githubFetch), { status: 400 });
+  }
+  assert.deepEqual(f.calls, []);
+  const calls = [];
+  f.deps.githubFetch = async (endpoint) => {
+    calls.push(endpoint);
+    return Response.json({}, { status: 403 });
+  };
+  await assert.rejects(checkTesting(f), { status: 502 });
+  assert.deepEqual(calls, ['https://api.github.com/repos/' + selected + '/installation']);
+});
 
 test('a scheduled recheck verifies the merged SHA, environment and specific deployment run without moving QA', async () => {
   const f = deployFixture();

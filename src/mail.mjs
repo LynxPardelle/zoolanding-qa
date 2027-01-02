@@ -85,7 +85,7 @@ const statusLabels = {
 };
 export function noticeMessage(
   origin,
-  { email, kind, code, scope, domain, project, id, status, questions, approvals, finalDay },
+  { email, kind, code, scope, domain, project, id, status, questions, approvals, finalDay, reviewRevision },
 ) {
   const portal = new URL(origin);
   const signIn = kind === 'portal';
@@ -105,6 +105,17 @@ export function noticeMessage(
     verification = kind === 'verify' || assignmentProof;
   const invite = kind === 'portal-invite',
     reminder = kind === 'portal-reminder';
+  const review = reviewRevision !== undefined;
+  if (review)
+    ensure(
+      scope === 'client' &&
+        kind === 'status' &&
+        status === 'awaiting' &&
+        /^[a-z][a-z0-9-]{0,49}$/.test(project) &&
+        id !== 'QA-000' &&
+        Number.isSafeInteger(reviewRevision) &&
+        reviewRevision > 0,
+    );
   let heading, body, link;
   if (assignmentProof) {
     ensure(typeof code === 'string' && /^\d{8}$/.test(code));
@@ -201,6 +212,12 @@ export function noticeMessage(
       statusLabels[status] +
       '. Entra al portal para consultar el reporte y la conversación. Si tu sesión terminó, usa tu acceso habitual.';
     link = origin + (team ? '/board' : '/report') + '?project=' + project + '#ticket=' + id;
+    if (review) {
+      body =
+        domain +
+        ' · Tu cambio está listo para revisar. Si el portal te pide iniciar sesión, usa este correo. Revisa el cambio en la página o en el reporte y elige «Aprobar cambio» o «Pedir ajustes».';
+      link = origin + '/portal#review=' + project + '/' + id + '/' + reviewRevision;
+    }
   }
   const footer = assignment
     ? 'Para desactivar estos avisos, abre Mi trabajo y elige «Avisos por correo».'
@@ -223,7 +240,13 @@ export function noticeMessage(
       ? '<p><a style="background:#00645a;color:white;padding:12px 20px;border-radius:8px;display:inline-block;text-decoration:none" href="' +
         link +
         '">' +
-        (assignment ? 'Abrir Mi trabajo' : invite || reminder ? 'Abrir el portal' : 'Ver reporte') +
+        (review
+          ? 'Revisar cambio'
+          : assignment
+            ? 'Abrir Mi trabajo'
+            : invite || reminder
+              ? 'Abrir el portal'
+              : 'Ver reporte') +
         '</a></p>'
       : '') +
     '<p style="font-size:14px;color:#4b6564">' +
