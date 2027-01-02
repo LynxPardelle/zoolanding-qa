@@ -23,6 +23,12 @@ Choose **Ver reportes** and **Ver en la página**. Pick a page with reports. Tap
 
 The portal draws the markers. The embedded TEST preview sends public element bounds to the exact portal parent. The portal checks the frame, origin, project and page and can ask the landing to scroll to a point. Only the private portal displays ticket details or makes authenticated decisions. The preview requires the matching ZooLandingPage TEST bridge. Other pages keep the existing review flow.
 
+## Optional immediate alerts
+
+In **Mis proyectos**, choose **Ver reportes** for the intended project. Expand **Avisos inmediatos por correo**. Enter the address you used to sign in, check the consent box and choose **Activar avisos inmediatos**. This replaces the destination previously selected for your own alerts in that project. The portal never displays the saved address. Activation itself sends no email.
+
+These [alerts](follow-up.md) cover new report receipts, status changes, questions and requests for approval. Use **Desactivar avisos inmediatos** in the same project to stop them. Your daily reminders stay unchanged. If the portal cannot confirm a preference change, choose **Actualizar** and check the current setting. If it reports an unconfirmed email delivery, review the reports directly in the portal.
+
 ## Optional daily reminders
 
 In **Ver reportes**, expand **Recordatorios por correo**, confirm the signed-in email address and choose **Activar recordatorios**. Use **Desactivar recordatorios** in the same project to stop. This is separate from immediate notifications. [Scheduling and safeguards](portal-reminders.md) cover the delivery window, consent and TEST rollback.

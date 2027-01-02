@@ -85,7 +85,21 @@ const statusLabels = {
 };
 export function noticeMessage(
   origin,
-  { email, kind, code, scope, domain, project, id, status, questions, approvals, finalDay, reviewRevision },
+  {
+    email,
+    kind,
+    code,
+    scope,
+    domain,
+    project,
+    id,
+    status,
+    questions,
+    approvals,
+    finalDay,
+    reviewRevision,
+    portalAlert,
+  },
 ) {
   const portal = new URL(origin);
   const signIn = kind === 'portal';
@@ -212,6 +226,7 @@ export function noticeMessage(
       statusLabels[status] +
       '. Entra al portal para consultar el reporte y la conversación. Si tu sesión terminó, usa tu acceso habitual.';
     link = origin + (team ? '/board' : '/report') + '?project=' + project + '#ticket=' + id;
+    if (portalAlert && !team) link = origin + '/portal#project=' + project + '&ticket=' + id;
     if (review) {
       body =
         domain +
@@ -229,7 +244,9 @@ export function noticeMessage(
           ? 'ZooBeriah QA · Acceso al portal de clientes'
           : verification
             ? 'ZooBeriah QA · Verificación de correo'
-            : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
+            : portalAlert
+              ? 'En Mis proyectos, abre Ver reportes para desactivar los avisos inmediatos por correo.'
+              : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
   const html =
     '<html lang="es"><body style="background:#f3f6f3;color:#132e32;padding:20px;font:16px/1.55 Arial,sans-serif"><div style="background:white;padding:24px;border-radius:14px;max-width:510px;margin:auto"><strong style="color:#00645a">ZooBeriah · QA</strong><h1 style="font-size:24px;line-height:1.2">' +
     heading +
