@@ -420,6 +420,47 @@ dialog::backdrop {
   display: block;
   padding: 16px 0;
 }
+.qa-testing,
+.qa-delivery:not(:empty) {
+  padding: 14px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: #f3f8f6;
+}
+.qa-testing div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.qa-testing button {
+  flex: 1 1 175px;
+}
+.qa-testing a {
+  color: var(--green);
+  font-weight: 650;
+  padding: 10px 0;
+}
+.qa-testing p {
+  font-size: 14px;
+  color: var(--quiet);
+}
+.qa-testing label {
+  grid-template-columns: 22px 1fr;
+  gap: 10px;
+  min-height: 44px;
+  align-items: center;
+}
+.qa-testing input {
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--green);
+}
+.qa-delivery:empty {
+  margin: 0;
+}
 summary {
   color: #07564a;
   cursor: pointer;

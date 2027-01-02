@@ -79,8 +79,12 @@ const attachment = q('#attachment'),
 const roundsRoot = q('#rounds');
 const resultShot = q('#proposal-shot');
 const resultPreview = q('#proposal-preview');
+const deliveryNote = el('p', null, 'qa-delivery');
+deliveryNote.setAttribute('role', 'status');
+q('#board').before(deliveryNote);
 let afterEditor;
 function clearProposal() {
+  edit.querySelector('.qa-testing')?.remove();
   afterEditor?.reset();
   resultShot.hidden = resultPreview.hidden = true;
   resultPreview.replaceChildren();
@@ -392,6 +396,7 @@ const context = (t) =>
   );
 function reset() {
   epoch++;
+  deliveryNote.textContent = '';
   clearTimeout(deadlineTimer);
   overviewFilters = undefined;
   teamFilters = undefined;
@@ -1107,6 +1112,81 @@ function planningSummary({ plan }) {
     .join(' · ');
   return text ? [el('span', text, 'by')] : [];
 }
+function testingReview(t, submit) {
+  const box = el('section', null, 'qa-testing');
+  const actions = el('div');
+  const link = pinLink(t);
+  if (link) {
+    link.textContent = 'Abrir TEST';
+    actions.append(link);
+  }
+  const messages = {
+    matched: 'La página de TEST muestra la versión publicada por la ejecución de GitHub vinculada.',
+    release: 'La versión publicada en TEST coincide con GitHub. La página no indica qué versión muestra.',
+    published:
+      'La página y su configuración pública responden en TEST. No se pudo vincular la versión a una ejecución.',
+    workflow: 'GitHub confirmó el despliegue en TEST. Revisa el cambio en la aplicación.',
+    manual: 'No hay evidencia automática del despliegue. Revisa la aplicación en TEST antes de continuar.',
+  };
+  const summary = el('p');
+  summary.setAttribute('role', 'status');
+  const label = el('label', 'Abrí la página en TEST y confirmé el cambio');
+  const reviewed = el('input');
+  reviewed.type = 'checkbox';
+  reviewed.required = true;
+  label.prepend(reviewed);
+  let stamp;
+  const invalidate = (text) => {
+    stamp = undefined;
+    reviewed.checked = false;
+    reviewed.disabled = submit.disabled = true;
+    summary.textContent = text;
+  };
+  reviewed.onchange = () => {
+    submit.disabled = !stamp || !reviewed.checked;
+  };
+  const check = button(
+    'Comprobar TEST',
+    () =>
+      run(async () => {
+        invalidate('Comprobando TEST…');
+        check.disabled = true;
+        try {
+          const result = await api('testing-check', {
+            id: t.id,
+            revision: t.revision,
+            workVersion: t.workVersion ?? 0,
+          });
+          // A status change or a closed task invalidates in-flight results.
+          if (!box.isConnected || !dialog.open) return;
+          if (!Object.hasOwn(messages, result.kind) || typeof result.stamp !== 'string' || !result.stamp)
+            return invalidate('No se pudo comprobar TEST. Vuelve a intentarlo.');
+          stamp = result.stamp;
+          summary.textContent =
+            messages[result.kind] +
+            (Number.isFinite(Date.parse(result.checkedAt))
+              ? ' Comprobación del ' + format(result.checkedAt)
+              : '');
+          reviewed.disabled = false;
+        } catch (error) {
+          if ([401, 403, 410].includes(error.status)) throw error;
+          if (box.isConnected)
+            invalidate(error.status ? error.message : 'No se pudo comprobar TEST. Vuelve a intentarlo.');
+        } finally {
+          check.disabled = false;
+        }
+      }),
+    'secondary',
+  );
+  invalidate('Comprueba TEST y revisa el cambio antes de pedir la aprobación del cliente.');
+  actions.append(check);
+  box.append(actions, summary, label);
+  q('#public-summary').before(box);
+  return {
+    invalidate,
+    proof: () => (stamp && reviewed.checked ? { testingStamp: stamp, reviewed: 'yes' } : undefined),
+  };
+}
 function inspect(t) {
   const history = t.clarifications || [],
     waiting = !!history.length && !history.at(-1).answer;
@@ -1172,6 +1252,7 @@ function inspect(t) {
   if (t.roundId !== undefined && t.status === 'verify') options[options.indexOf('done')] = 'awaiting';
   const status = q('#status');
   const submit = edit.querySelector('button[type="submit"]');
+  let review;
   select(
     status,
     options.map((k) => [
@@ -1181,6 +1262,7 @@ function inspect(t) {
   );
   status.onchange = () => {
     const propose = status.value === 'awaiting' && !withdraw;
+    edit.querySelector('.qa-testing')?.remove();
     edit.elements.summary.disabled = q('#public-summary').hidden = !propose;
     resultShot.hidden = !propose || readonly || state.comparison !== true;
     if (resultShot.hidden) afterEditor?.reset();
@@ -1192,6 +1274,7 @@ function inspect(t) {
         .prepend('Usa el mismo encuadre que la captura original cuando sea posible. ');
     }
     submit.disabled = readonly || (withdraw && status.value === t.status);
+    review = propose && !readonly && t.testingCheck === true ? testingReview(t, submit) : undefined;
     submit.textContent = propose
       ? 'Solicitar aprobación'
       : withdraw && status.value === 'doing'
@@ -1207,9 +1290,34 @@ function inspect(t) {
       : 'El responsable, la nota y la evidencia son privados. Completa los tres campos para verificar.';
   q('#issue').textContent = '';
   const save = async (body) => {
-    await api('update', body);
+    const current = state;
+    let result;
+    try {
+      result = await api('update', body);
+    } catch (error) {
+      if (body.testingStamp && dialog.open) {
+        resultPreview.hidden = true;
+        resultPreview.replaceChildren();
+        edit.hidden = question.hidden = false;
+        review?.invalidate('Vuelve a comprobar TEST antes de solicitar la aprobación.');
+      }
+      throw error;
+    }
+    if (state !== current) return;
     dialog.close();
+    deliveryNote.textContent = '';
+    if (body.status === 'awaiting' && result?.delivery) {
+      const text = {
+        sent: 'El servicio de correo aceptó el aviso. La recepción aún no está confirmada.',
+        unconfirmed: 'No pudimos confirmar el envío del correo. La propuesta ya está disponible en QA.',
+        skipped: 'La propuesta está disponible en QA sin aviso por correo.',
+      };
+      if (Object.hasOwn(text, result.delivery))
+        deliveryNote.textContent = t.id + ' · Solicitud de aprobación guardada. ' + text[result.delivery];
+    }
+    // A failed board refresh must not make a committed proposal look unsent.
     await load();
+    if (deliveryNote.textContent) deliveryNote.scrollIntoView({ block: 'nearest' });
   };
   edit.onsubmit = (e) => {
     e.preventDefault();
@@ -1222,11 +1330,14 @@ function inspect(t) {
         return;
       if (text.value.trim())
         throw Object.assign(new Error('Envía o borra la pregunta primero.'), { status: 400 });
+      const proof = review?.proof();
+      if (status.value === 'awaiting' && t.testingCheck === true && !proof) return;
       const body = {
         id: t.id,
         revision: t.revision,
         ...(t.workVersion && { workVersion: t.workVersion }),
         ...Object.fromEntries(new FormData(edit)),
+        ...proof,
       };
       if (resultShot.hidden || body.status !== 'awaiting') return save(body);
       let image;

@@ -51,6 +51,12 @@ async function exercise(width) {
   };
   let updates = 0,
     reads = 0;
+  const delivery = width === 1440 ? 'sent' : width === 390 ? 'unconfirmed' : 'skipped';
+  const workVersion = width === 320 ? 0 : 2;
+  let kind = 'published',
+    failCheck = false,
+    failSave = true,
+    checks = 0;
   const errors = [];
   const image = async (color) =>
     page.evaluate((background) => {
@@ -135,10 +141,19 @@ async function exercise(width) {
           expires,
           screenshots: true,
           comparison,
+          reviewSite: { domain: 'studio.example.test', origin: 'https://landing.example.test' },
           tickets: [
             {
               ...ticket,
-              ...(role === 'operator' ? { assignee: 'Equipo', note: 'Privado', evidence: 'Simulación' } : {}),
+              ...(role === 'operator'
+                ? {
+                    assignee: 'Equipo',
+                    note: 'Privado',
+                    evidence: 'Simulación',
+                    testingCheck: true,
+                    ...(workVersion && { workVersion }),
+                  }
+                : {}),
             },
           ],
           rounds: { items: [round], manage: false, version: 2 },
@@ -148,6 +163,13 @@ async function exercise(width) {
       const headers = await request.allHeaders();
       assert.ok(!headers.referer && headers.origin === origin && headers['x-qa-csrf'] === csrf);
       const data = request.postDataJSON();
+      if (path === '/api/testing-check') {
+        assert.equal(role, 'operator');
+        assert.deepEqual(data, { id, project, revision: 3, workVersion });
+        checks++;
+        if (failCheck) return json({ error: 'El despliegue de TEST sigue pendiente.' }, 409);
+        return json({ kind, stamp: 'fixture-' + checks, checkedAt: new Date().toISOString() });
+      }
       if (path === '/api/update') {
         assert.equal(role, 'operator');
         const { afterScreenshot, ...fields } = data;
@@ -157,11 +179,15 @@ async function exercise(width) {
           project,
           revision: 3,
           status: 'awaiting',
+          ...(workVersion && { workVersion }),
+          testingStamp: 'fixture-' + checks,
+          reviewed: 'yes',
           summary: 'Contraste corregido.',
           assignee: 'Equipo',
           note: 'Privado',
           evidence: 'Simulación',
         });
+        if (failSave) return json({ error: 'El despliegue cambió.' }, 409);
         updates++;
         ticket = {
           ...ticket,
@@ -170,7 +196,7 @@ async function exercise(width) {
           summary: fields.summary,
           hasAfterScreenshot: true,
         };
-        return json({ ok: true });
+        return json({ ok: true, delivery });
       }
       if (['/api/screenshot', '/api/portal-screenshot'].includes(path)) {
         assert.equal(path.startsWith('/api/portal'), new URL(page.url()).pathname === '/portal');
@@ -234,14 +260,49 @@ async function exercise(width) {
     await task.click();
     const status = page.locator('#status'),
       editor = page.locator('#proposal-shot');
+    const verify = () => click('Comprobar TEST');
+    const confirmation = page.getByRole('checkbox', { name: 'Abrí la página en TEST y confirmé el cambio' });
+    const submit = button('Solicitar aprobación');
+    const summary = page.locator('.qa-testing [role=status]');
     const attach = async () => {
       await status.selectOption('awaiting');
       await editor.locator('input[type=file]').setInputFiles(file);
       await editor.locator('canvas').waitFor();
     };
     await attach();
+    assert.ok(await submit.isDisabled());
+    assert.ok(await confirmation.isDisabled());
+    const link = page.getByRole('link', { name: 'Abrir TEST' });
+    assert.equal(
+      await link.getAttribute('href'),
+      'https://landing.example.test/?draftDomain=studio.example.test&qa=send',
+    );
+    for (const [state, message] of [
+      ['published', /configuración pública/],
+      ['release', /coincide con GitHub/],
+      ['workflow', /GitHub confirmó/],
+      ['manual', /No hay evidencia/],
+      ['matched', /versión publicada/],
+    ]) {
+      kind = state;
+      await verify();
+      await summary.filter({ hasText: message }).waitFor();
+      assert.ok(await submit.isDisabled());
+      assert.ok(!(await confirmation.isChecked()));
+      await confirmation.check();
+      assert.ok(await submit.isEnabled());
+      await fit();
+    }
+    failCheck = true;
+    await verify();
+    await summary.filter({ hasText: /despliegue de TEST sigue pendiente/ }).waitFor();
+    assert.ok(await submit.isDisabled());
+    assert.ok(await confirmation.isDisabled());
+    failCheck = false;
     await status.selectOption('verify');
     assert.equal(await editor.isVisible(), false);
+    assert.equal(await confirmation.count(), 0);
+    assert.ok(await button('Guardar tarea').isEnabled());
     await attach();
     await click('Cerrar');
     await task.click();
@@ -255,6 +316,9 @@ async function exercise(width) {
     await canvas.press('ArrowDown');
     await canvas.press('Enter');
     await page.locator('#public-summary textarea').fill('Contraste corregido.');
+    assert.ok(await submit.isDisabled());
+    await verify();
+    await confirmation.check();
     await click('Solicitar aprobación');
     await page.locator('#proposal-preview img').waitFor();
     assert.equal(updates, 0);
@@ -262,7 +326,32 @@ async function exercise(width) {
     await click('Editar propuesta');
     await click('Solicitar aprobación');
     await click('Confirmar envío al cliente');
+    await page
+      .locator('#issue')
+      .filter({ hasText: /despliegue cambió/ })
+      .waitFor();
+    assert.ok(await confirmation.isDisabled());
+    assert.ok(await submit.isDisabled());
+    assert.ok(await canvas.isVisible());
+    assert.equal(updates, 0);
+    failSave = false;
+    await verify();
+    await confirmation.check();
+    await click('Solicitar aprobación');
+    await click('Confirmar envío al cliente');
     await page.locator('.awaiting button.task').waitFor();
+    const note = page.locator('.qa-delivery[role=status]');
+    await note.filter({ hasText: /QA-001 · Solicitud de aprobación guardada/ }).waitFor();
+    assert.match(
+      await note.innerText(),
+      {
+        sent: /aceptó el aviso/,
+        skipped: /sin aviso por correo/,
+        unconfirmed: /No pudimos confirmar/,
+      }[delivery],
+    );
+    await fit();
+    assert.equal(checks, 8);
     assert.equal(updates, 1);
     assert.equal(reads, 0);
     await task.click();

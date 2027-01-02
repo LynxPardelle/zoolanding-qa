@@ -15,6 +15,10 @@ Enter the linked email, choose **Enviar código** and enter the eight digits in 
 
 ## Review on the page
 
+If you subscribed to [project alerts](follow-up.md) with your linked mailbox, choose **Revisar cambio** in the approval email. Sign in if prompted. The portal opens the matching report over its TEST page when available, or the report itself for applications and unmapped pages. Inspect the result and select **Aprobar cambio** or **Pedir ajustes**, then confirm. Opening the email link never submits a decision. If the review has changed or ended, check the current status in **Mis proyectos**.
+
+The portal removes the project alias, ticket number and revision from the URL fragment before checking the session. It can keep this reference in memory during the first sign-in in that tab. Reloading, changing the email or switching sessions discards it. Both the current project list and the latest authorized detail must match before the portal opens an approval. No ticket reference or credential is sent to the preview.
+
 Choose **Ver reportes** and **Ver en la página**. Pick a page with reports. Tap a marker to open the discussion over the live TEST preview. Nearby points share one control. Read the status, reply to an open question or approve a verified change after inspecting it. Request adjustments instead if the result needs work. **Lista de reportes** includes unmarked reports. If a component disappears or the preview cannot connect, use the list. The saved position is relative to the component or document and can shift with layout changes.
 
 The portal draws the markers. The embedded TEST preview sends public element bounds to the exact portal parent. The portal checks the frame, origin, project and page and can ask the landing to scroll to a point. Only the private portal displays ticket details or makes authenticated decisions. The preview requires the matching ZooLandingPage TEST bridge. Other pages keep the existing review flow.

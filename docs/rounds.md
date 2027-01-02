@@ -26,3 +26,15 @@ The private testing registry flag `roundsEnabled` defaults to off. After deploym
 To suspend a project, pause the site, restrict operator access and verify the board before restoring writes. Turning off the registry flag prevents rollout to untouched boards. Boards with rounds or approval data continue enforcing approvals. Never restore a pre-approval writer over those records. Roll forward with a compatible reader and writer or restore an isolated backup and reconcile changes before reopening. Keep deadline markers intact.
 
 Run `npm test`, `npm run build` and each of `node test/rounds-browser.mjs`, `node test/decision-browser.mjs` and `node test/review-browser.mjs` with Chrome and again with `--webkit`. Use the existing isolated TEST rehearsal site and a separate browser context for each role for live acceptance. Confirm no live subscriptions before submitting, then revoke the rehearsal access and restore the prior site setting.
+
+## Check TEST before asking for approval
+
+From the report in verification, choose **Solicitar aprobación**, use **Comprobar TEST** and **Abrir TEST**, then confirm the visual result and complete the client summary and internal evidence. The check is available to authenticated human operators on enabled testing applications and ZooLandingPage projects with a configured TEST runtime. Existing unconfigured pilots and legacy tickets keep their original flow.
+
+- The check resolves the page from the current registry. On a landing it reads the public catalog, exact published route and canonical HTML. Missing pages, redirects, private routes, fallbacks and inconsistent rendering stop the request. The browser link is separate and may carry a marker.
+- For a linked, installed draft PR, a successful TEST deployment for its merge commit must match the published version, including run and attempt. The board distinguishes a matching server render from a shell without version evidence. If a newer deploy has replaced the linked release, review the actual deployed PR before continuing.
+- A landing without verified draft attribution shows publication only. For applications the service never probes the customer host. It reports a verifiable TEST workflow or requests a manual check. A known pending or failed deployment blocks the request. All paths still require human confirmation.
+- The short-lived check expires after ten minutes. The service repeats the lookup before saving, verifies the session, project, ticket and work versions and keeps only the type of evidence in the audit. A change requires a new check. No check starts a deployment, approves a ticket or sends an email.
+- After saving, the operator sees whether the mail service accepted the notification, delivery is uncertain or no email was sent. Reopen the report to check its status before taking action. Do not duplicate a proposal to retry an uncertain message.
+
+Exercise `test/compare-browser.mjs` and `test/map-browser.mjs` in both browser engines. Test transient failures, stale revision links and an application without an embedded preview.

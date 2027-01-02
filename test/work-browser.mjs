@@ -585,6 +585,7 @@ async function exercise(width) {
     target.enabled = false;
     await click('Actualizar');
     await openTask();
+    assert.equal(await sheet.getByText('Preparar implementación').count(), 0);
     assert.equal(await create.count(), 0);
     assert.equal(await verify.count(), 0);
     await click('Cancelar');
@@ -727,7 +728,91 @@ async function exercise(width) {
     await sheet.getByText(/Copia manualmente/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.copies), [prompt]);
     assert.equal(writes.length, beforePrompt);
-    await click('Cancelar');
+    await field('priority').selectOption('high');
+    await click('Preparar implementación');
+    assert.match(await sheet.locator('.work-error').innerText(), /Guarda los cambios/);
+    await field('priority').selectOption('');
+    await click('Preparar implementación');
+    await fits();
+    const brief = sheet.locator('.work-brief');
+    const consent = field('confirmBrief');
+    const copyTask = sheet.getByRole('button', { name: 'Copiar tarea' });
+    assert.equal(await field('destination').inputValue(), '2');
+    for (const key of ['goal', 'criteria', 'files', 'tests', 'steps'])
+      assert.equal(await field(key).inputValue(), '');
+    await click('Vista previa');
+    assert.match(await sheet.locator('.work-error').innerText(), /Completa el objetivo/);
+    await field('criteria').fill('Botón legible a 320 px.\nEl menú se puede cerrar con teclado.');
+    await field('criteria').press('Enter');
+    assert.equal(writes.length, beforePrompt);
+    for (const unsafe of [
+      'demo@example.test',
+      'https://example.test',
+      'token=sample',
+      '<img>',
+      '1234567890',
+    ]) {
+      await field('goal').fill(unsafe);
+      await click('Vista previa');
+      assert.match(await sheet.locator('.work-error').innerText(), /texto simple/);
+      assert.equal(await brief.innerText(), '');
+    }
+    await field('goal').fill('Ajustar el menú en móvil.');
+    await field('steps').fill('Abrir y cerrar el menú.');
+    await field('tests').fill('Probar con teclado.');
+    for (const unsafe of ['../private.txt', '/etc/example', 'src/secret.json', '.env', 'src/test.ts?key=1']) {
+      await field('files').fill(unsafe);
+      await click('Vista previa');
+      assert.match(await sheet.locator('.work-error').innerText(), /rutas relativas/);
+    }
+    await field('files').fill('src/menu.ts\nsrc/menu.spec.ts');
+    assert.equal(await sheet.locator('.work-error').textContent(), '');
+    await sheet.evaluate((dialog) => (dialog.scrollTop = 0));
+    await shot('implementacion');
+    await click('Vista previa');
+    await fits();
+    assert.ok(await copyTask.isDisabled());
+    assert.match(
+      await brief.innerText(),
+      /Consulta qa_get_work_context con \{"project":"estudio","id":"QA-001"\}/,
+    );
+    assert.match(await brief.innerText(), /revisión 3/);
+    assert.match(await brief.innerText(), /Issue #21 en repositorio 2/);
+    assert.match(await brief.innerText(), /solo en el repositorio 2/);
+    assert.doesNotMatch(
+      await brief.innerText(),
+      /@|github\.com|Estudio Norte|Nota interna|Solicitud privada|Contactar|taller|ejemplo\/otro|qa-equipo/,
+    );
+    await consent.check();
+    await click('Editar texto');
+    await field('destination').selectOption('1');
+    await field('goal').fill('Ampliar el menú en móvil.');
+    await click('Vista previa');
+    const draftText = await brief.textContent();
+    await shot('instrucciones');
+    assert.match(draftText, /solo en el repositorio 1/);
+    for (const expected of [
+      'Ampliar',
+      '320 px',
+      'Probar con teclado',
+      'Abrir y cerrar',
+      'src/menu.spec.ts',
+      'No publiques',
+    ])
+      assert.ok(draftText.includes(expected));
+    assert.ok(await copyTask.isDisabled());
+    await consent.check();
+    await click('Copiar tarea');
+    await sheet.getByText(/Copia manualmente/).waitFor();
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), draftText);
+    await page.evaluate(() => {
+      window.copies = [];
+    });
+    await click('Copiar tarea');
+    await sheet.getByText(/Instrucciones copiadas/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copies), [draftText]);
+    assert.equal(writes.length, beforePrompt);
+    await click('Cerrar');
     Object.assign(task, {
       pr,
       prState: 'open',

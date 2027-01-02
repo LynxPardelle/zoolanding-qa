@@ -29,7 +29,9 @@ The API validates the bounded baseline JPEG profile from canvas and removes appl
 | Manager changes round phase | — | — |
 | Internal note, assignment, evidence, import or duplicate retry | — | — |
 
-An event message uses only the site, ticket number, event label, public status and a link to the authenticated portal. It contains no image, report text, private correspondence, membership code or sign-in link. If the session has expired, sign in normally. The ticket fragment selects only an already authorized item.
+An event message uses only the site, ticket number, event label, public status and a link to the authenticated view. Approval links can also identify the requested revision. The message contains no image, report text, private correspondence, membership code or credential. If the session has expired, sign in normally.
+
+A new request for approval uses the existing status alert once. The sender rechecks the saved owner, pending revision, subscription and grant. When the verified mailbox has a current [portal link](client-portal.md) for that same project and reporter, **Revisar cambio** opens the portal at the requested review. Other verified subscribers keep the normal report link. A portal invitation or an opt-in to daily reminders alone does not activate these alerts.
 
 The private address is stored separately from the board, scoped by membership version. It is never returned by the API or included in the event log. DynamoDB retention and backup rules apply to these records as well. SES and mailbox providers process delivery data. The verification code is stored only as a salted digest. Requests, attempts and notification traffic are limited.
 

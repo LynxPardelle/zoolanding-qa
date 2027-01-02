@@ -105,11 +105,12 @@ async function exercise(width) {
     domain: 'amber.example.test',
     round,
     expires,
-    tickets: tickets.map(({ id, status }) => ({ id, status })),
+    tickets: tickets.map(({ id, status, revision }) => ({ id, status, revision })),
   };
   let reads = 0,
     frames = 0;
   let origin = landing,
+    signedIn = false,
     revoked = false,
     ends = expires;
   const writes = [];
@@ -148,7 +149,18 @@ async function exercise(width) {
         });
       }
       const json = (data = {}, status = 200) => route.fulfill({ json: data, status });
-      if (url.pathname === '/api/portal') return json({ csrf, expires: ends, projects: [project] });
+      if (url.pathname === '/api/portal')
+        return signedIn ? json({ csrf, expires: ends, projects: [project] }) : json({}, 401);
+      if (url.pathname === '/api/portal-request') {
+        assert.deepEqual(req.postDataJSON(), { email: 'client@example.test' });
+        return json({ challenge: 'b'.repeat(64) });
+      }
+      if (url.pathname === '/api/portal-confirm') {
+        assert.deepEqual(req.postDataJSON(), { challenge: 'b'.repeat(64), code: '45671234' });
+        signedIn = true;
+        return json();
+      }
+      assert.ok(signedIn);
       if (url.pathname === '/api/portal-state') {
         reads++;
         assert.equal(url.search, '?project=amber');
@@ -229,7 +241,53 @@ async function exercise(width) {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   };
 
-  await page.goto(portal + '/portal');
+  // An email only selects the exact, still-pending revision after authentication.
+  const reviewLink = portal + '/portal#review=amber/QA-002/2';
+  await page.goto(reviewLink);
+  await page.locator('#email').fill('client@example.test');
+  assert.equal(page.url(), portal + '/portal');
+  assert.deepEqual([reads, frames, writes.length], [0, 0, 0]);
+  await button('Enviar código').click();
+  await page.locator('#code').fill('45671234');
+  await button('Entrar').click();
+  await page.locator('.map-panel #report-QA-002').waitFor();
+  await marker.first().waitFor();
+  await button('Aprobar cambio').waitFor();
+  await button('Pedir ajustes').waitFor();
+  await noOverflow();
+  assert.deepEqual([reads, frames, writes.length], [1, 1, 0]);
+  assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+  await page.goto(reviewLink.replace('amber', 'absent'));
+  await page.getByText(/No encontramos esa revisión/).waitFor();
+  assert.deepEqual([reads, frames], [1, 1]);
+  await page.goto(reviewLink.replace('/2', '/1'));
+  await page.getByText(/Esta revisión cambió/).waitFor();
+  assert.equal(await button('Aprobar cambio').count(), 0);
+  assert.deepEqual([reads, frames], [1, 1]);
+  approve.revision++;
+  await page.goto(reviewLink);
+  await page.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false' && !location.hash);
+  await page.getByText(/Esta revisión cambió/).waitFor();
+  assert.equal(await button('Aprobar cambio').count(), 0);
+  assert.deepEqual([reads, frames], [2, 1]);
+  approve.revision--;
+  approve.page = 'retired';
+  await page.goto(reviewLink);
+  await page.locator('#report-QA-002').waitFor();
+  assert.equal(await page.locator('iframe').count(), 0);
+  assert.equal(await page.locator('#ticket-choice').inputValue(), 'QA-002');
+  await button('← Mis proyectos').click();
+  await button('Ver reportes').waitFor();
+  approve.page = 'home';
+  origin = 'https://other.example.test';
+  await page.goto(reviewLink);
+  await page.locator('#report-QA-002').waitFor();
+  assert.equal(await page.locator('iframe').count(), 0);
+  assert.equal(await page.locator('#ticket-choice').inputValue(), 'QA-002');
+  await button('← Mis proyectos').click();
+  await button('Ver reportes').waitFor();
+  origin = landing;
+  reads = frames = 0;
   await button('Ver reportes').click();
   await page.locator('#reminder-settings summary').click();
   await page.locator('#reminder-settings input').fill('client@example.test');
@@ -296,6 +354,10 @@ async function exercise(width) {
   assert.match(await marker.getAttribute('aria-label'), /QA-001 · En curso/);
   await marker.click();
   await row('QA-002').click();
+  await page.goto(reviewLink);
+  await page.locator('.map-panel #report-QA-002').waitFor();
+  await marker.first().waitFor();
+  assert.deepEqual(writes, ['QA-001']);
   await button('Aprobar cambio').click();
   await button('Lista de reportes').click();
   await button('Confirmar aprobación').click();
@@ -314,7 +376,7 @@ async function exercise(width) {
   await page.getByText('Ajustes solicitados', { exact: true }).waitFor();
   await noOverflow();
   assert.deepEqual(writes, ['QA-001', 'QA-002', 'QA-003']);
-  assert.equal(frames, 1);
+  assert.equal(frames, 2);
   const messages = await frame.locator('body').evaluate(() => window.received);
   assert.ok(messages.filter((m) => m.type === 'qa-map:connect').length >= 2);
   assert.ok(messages.some((m) => m.type === 'qa-map:locate' && m.py === 7200));
