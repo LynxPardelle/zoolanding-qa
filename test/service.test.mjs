@@ -3856,3 +3856,32 @@ test('a hook granted by a permanent manager still requires the active Cognito id
     200,
   );
 });
+
+test('manual acceptance consumes an early publication and a later release hook respects explicit withdrawal', async () => {
+  const { id, receipt, request, current, watch, hook, publication, release } = await trackedDelivery();
+  const released = { ...release, version: 3, status: 'accepted' };
+  const accepted = { ...receipt, version: 3, status: 'accepted' };
+  assert.equal(await hook(watch.publicationKey, publication), 200);
+  assert.equal((await current()).receipt.published, null);
+  await request('sync', { id, receipt: accepted });
+  assert.equal((await current()).receipt.published, true);
+  assert.equal(await hook(watch.releaseKey, released), 200);
+  assert.equal((await current()).receipt.published, true);
+  await request('sync', { id, receipt: { ...accepted, published: false } });
+  assert.equal(await hook(watch.releaseKey, released), 200);
+  assert.equal(await hook(watch.publicationKey, publication), 200);
+  const final = await current();
+  assert.equal(final.receipt.published, false);
+  assert.equal(final.history.length, 3);
+});
+test('early publication stays private until the correct release revision is accepted', async () => {
+  const { id, receipt, request, current, watch, hook, publication } = await trackedDelivery();
+  assert.equal(await hook(watch.publicationKey, { ...publication, revision: 2 }), 200);
+  await request('sync', { id, receipt: { ...receipt, version: 2, status: 'pending_review' } });
+  assert.equal((await current()).receipt.published, null);
+  const next = { ...receipt, revision: 2, version: 3, digest: hash('new revision') };
+  await request('sync', { id, receipt: next });
+  assert.equal((await current()).receipt.published, null);
+  await request('sync', { id, receipt: { ...next, version: 4, status: 'accepted' } });
+  assert.equal((await current()).receipt.published, true);
+});
