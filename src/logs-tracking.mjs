@@ -39,15 +39,7 @@ function applyNotice(board, d, kind, data, at) {
   );
   if (kind === 'release') {
     if (data.version < r.version) return false;
-    const notice = w.notice;
-    const published =
-      notice &&
-      notice.revision === data.revision &&
-      data.status === 'accepted' &&
-      (r.status !== 'accepted' || r.revision !== data.revision)
-        ? notice.published
-        : null;
-    const changed = sync(board, d, { ...data, published }, at, true);
+    const changed = sync(board, d, { ...data, published: null }, at, true);
     if (!changed && w.releaseAt) return false;
     w.releaseAt = at;
   } else {

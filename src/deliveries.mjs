@@ -154,8 +154,20 @@ export function sync(board, d, r, at, automatic = false) {
       'El estado recibido está desactualizado o contradice el historial.',
       409,
     );
-    // Missing publication access must not clear a previously confirmed status.
-    if (r.revision === previous.revision && r.published === null) r.published = previous.published;
+    // An editor can see acceptance before the release service reports it.
+    // Join an early publication at that boundary, regardless of the source
+    // of acceptance. Explicit observations after acceptance take precedence.
+    if (r.published === null) {
+      const notice = d.watch?.notice;
+      const sameRevision = r.revision === previous.revision;
+      if (
+        r.status === 'accepted' &&
+        notice?.revision === r.revision &&
+        (!sameRevision || previous.status !== 'accepted' || previous.published === null)
+      ) {
+        r.published = notice.published;
+      } else if (sameRevision) r.published = previous.published;
+    }
     if (previous.version === r.version && previous.published === r.published) return false;
   }
   const { status, revision, version, published } = r;
