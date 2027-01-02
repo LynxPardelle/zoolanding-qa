@@ -105,6 +105,38 @@ export function developmentState({ issue, pr, issueState, prState }) {
 }
 
 // Planning fields live alongside the private board, never inside its client-facing ticket projection.
+function executionFields(run, ticket, work) {
+  if (!run) return {};
+  // The connector fingerprint is a write lock and must stay out of all projections.
+  const snapshot = ({ sequence, status, passed, failed, skipped, summary }) => ({
+    sequence,
+    status,
+    passed,
+    failed,
+    skipped,
+    summary,
+  });
+  const { executionId, revision, workVersion, assistant, assistantMode, startedAt, updatedAt } = run;
+  return {
+    execution: {
+      executionId,
+      revision,
+      workVersion,
+      assistant,
+      assistantMode,
+      startedAt,
+      updatedAt,
+      ...snapshot(run),
+      stale:
+        revision !== ticket.revision ||
+        workVersion !== work.workVersion ||
+        assistant !== work.assistant ||
+        assistantMode !== work.assistantMode,
+      history: run.history.map((event) => ({ ...snapshot(event), at: event.at })),
+    },
+  };
+}
+
 export function workFields(board, ticket, repos) {
   const w = board.work?.[ticket.id] ?? {};
   const issue = githubRef(w.issue ?? '', 'issue', repos),
@@ -137,6 +169,7 @@ export function workFields(board, ticket, repos) {
     revision: ticket.revision,
     workVersion,
     ...assistantFields(w),
+    ...executionFields(board.executions?.[ticket.id], ticket, w),
     assignee: assigneeOf(ticket.assignee ?? ''),
     due: dueDate(w.due ?? ''),
     priority: priorityOf(w.priority ?? ''),

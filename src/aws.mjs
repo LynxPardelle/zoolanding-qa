@@ -161,10 +161,10 @@ export function aws(config) {
           }),
         );
       },
-      async save(record, session, member, event, registryVersion, shot) {
+      async save(record, session, member, event, registryVersion, shot, tracking) {
         await ddb.send(
           new TransactWriteCommand(
-            boardTransaction(TableName, record, session, member, event, registryVersion, shot),
+            boardTransaction(TableName, record, session, member, event, registryVersion, shot, tracking),
           ),
         );
       },
@@ -241,9 +241,55 @@ function accessChecks(TableName, session, member, pk, registryVersion) {
 }
 
 // Verify the exact grant and window again in the same transaction as the board and audit event.
-export function boardTransaction(TableName, record, session, member, event, registryVersion, shot) {
+export function boardTransaction(TableName, record, session, member, event, registryVersion, shot, tracking) {
   const now = seconds();
   const { version, ttl, pk } = record;
+  const guards = accessChecks(TableName, session, member, pk);
+  if ((session.watch || (session.connector && event.executionId !== undefined)) && !session.permanent) {
+    const membership = guards[1].ConditionCheck;
+    membership.ConditionExpression +=
+      ' AND (attribute_not_exists(#web) OR #web=:no) AND attribute_not_exists(#perm)';
+    membership.ExpressionAttributeNames['#web'] = 'webOnly';
+    membership.ExpressionAttributeNames['#perm'] = 'permanent';
+    membership.ExpressionAttributeValues[':no'] = false;
+  }
+  if (event.executionId !== undefined) {
+    ensure(
+      session.manager &&
+        session.role === 'operator' &&
+        !session.portal &&
+        !session.invitation &&
+        typeof event.executionId === 'string' &&
+        Number.isSafeInteger(event.sequence) &&
+        ttl &&
+        registryVersion !== undefined,
+    );
+    if (session.connector) {
+      ensure(session.sk === 'ACCESS');
+      const access = guards[0].ConditionCheck;
+      access.ConditionExpression += ' AND contains(#allowed,:manage)';
+      access.ExpressionAttributeNames = { ...access.ExpressionAttributeNames, '#allowed': 'allowed' };
+      access.ExpressionAttributeValues = { ...access.ExpressionAttributeValues, ':manage': 'qa.manage' };
+      const link = guards.at(-1).ConditionCheck;
+      link.ConditionExpression += ' AND #execute = :yes';
+      link.ExpressionAttributeNames['#execute'] = 'canExecute';
+    }
+  }
+  if (session.watch) {
+    ensure(
+      event.action === 'delivery-hook' &&
+        event.deliveryId === session.deliveryId &&
+        session.manager &&
+        !session.connector &&
+        session.role === 'operator' &&
+        session.sk === 'HOOK' &&
+        session.boardPk === record.pk &&
+        ttl &&
+        registryVersion !== undefined &&
+        !tracking &&
+        !shot,
+    );
+  }
 
   const insert = { ConditionExpression: 'attribute_not_exists(pk)' };
   const update = {
@@ -255,7 +301,7 @@ export function boardTransaction(TableName, record, session, member, event, regi
     },
   };
   const items = [
-    ...accessChecks(TableName, session, member, pk),
+    ...guards,
     { Put: { TableName, Item: { ...record, version: version + 1 }, ...(version === 0 ? insert : update) } },
     {
       Put: {
@@ -263,17 +309,61 @@ export function boardTransaction(TableName, record, session, member, event, regi
         Item: {
           pk,
           sk:
-            event.deliveryId !== undefined
-              ? 'DELIVERY#' + event.deliveryId + '#' + (version + 1)
-              : event.workVersion === undefined
-                ? 'EVENT#' + event.ticket + '#' + event.revision
-                : 'WORK#' + event.ticket + '#' + event.workVersion,
+            event.executionId !== undefined
+              ? 'EXECUTION#' + event.executionId + '#' + event.sequence
+              : event.deliveryId !== undefined
+                ? 'DELIVERY#' + event.deliveryId + '#' + (version + 1)
+                : event.workVersion === undefined
+                  ? 'EVENT#' + event.ticket + '#' + event.revision
+                  : 'WORK#' + event.ticket + '#' + event.workVersion,
           ...event,
         },
         ...insert,
       },
     },
   ];
+  if (tracking) {
+    ensure(
+      session.manager &&
+        session.role === 'operator' &&
+        !session.connector &&
+        !session.invitation &&
+        !session.portal &&
+        ttl &&
+        registryVersion !== undefined &&
+        event.deliveryId &&
+        ['delivery-sync', 'delivery-stop'].includes(event.action) &&
+        tracking.add.length <= 2 &&
+        tracking.remove.length <= 2,
+    );
+    for (const row of tracking.add) {
+      ensure(
+        /^LOC-WATCH#[a-f0-9]{64}$/.test(row.pk) &&
+          row.sk === 'HOOK' &&
+          row.boardPk === pk &&
+          row.deliveryId === event.deliveryId &&
+          row.sub === session.sub &&
+          row.grantVersion === session.grantVersion &&
+          row.ttl <= ttl &&
+          row.ttl > now &&
+          row.watch &&
+          row.role === 'operator' &&
+          row.manager === true,
+      );
+      items.push({ Put: { TableName, Item: row, ...insert } });
+    }
+    for (const digest of tracking.remove) {
+      ensure(/^[a-f0-9]{64}$/.test(digest));
+      items.push({
+        Delete: {
+          TableName,
+          Key: { pk: 'LOC-WATCH#' + digest, sk: 'HOOK' },
+          ConditionExpression: 'attribute_not_exists(pk) OR (boardPk = :pk AND deliveryId = :id)',
+          ExpressionAttributeValues: { ':pk': pk, ':id': event.deliveryId },
+        },
+      });
+    }
+  }
   // Claim an external release exactly once across projects, in the same write
   // as its first link. Store only a digest and expire it with the QA board.
   if (event.releaseClaim !== undefined) {

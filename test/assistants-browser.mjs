@@ -43,7 +43,7 @@ async function exercise(width) {
   const csrf = crypto.randomUUID(),
     expires = Date.now() + 600000;
   const connections = [
-    { provider: 'Claude', version: crypto.randomUUID(), canWrite: true, expires },
+    { provider: 'Claude', version: crypto.randomUUID(), canWrite: true, canExecute: true, expires },
     { provider: 'Gemini', version: crypto.randomUUID(), canWrite: false, expires },
   ];
   const info = {
@@ -183,6 +183,7 @@ async function exercise(width) {
     await idle();
     assert.equal(await page.locator('.endpoint code').textContent(), origin + '/team-tools');
     assert.match(await page.locator('#work').innerText(), /qa_get_work_context/);
+    assert.match(await page.locator('#work').innerText(), /Consulta, gestión y registro de ejecuciones/);
     assert.deepEqual(await page.locator('.connect-grid h2').allTextContents(), [
       'Claude',
       'ChatGPT',
@@ -217,8 +218,15 @@ async function exercise(width) {
     assert.match(await page.locator('#work').innerText(), /números de Issues y PR/);
     assert.match(await page.locator('#work').innerText(), /estado de despliegue que informe GitHub/);
     assert.equal(await page.locator('#work code').innerText(), destination);
-    assert.equal(await cb.count(), 2);
+    assert.equal(await cb.count(), 3);
+    assert.ok(await cb.nth(1).isDisabled());
     assert.ok(await button('Autorizar consulta').isDisabled());
+    await cb.first().check();
+    assert.ok(!(await cb.nth(1).isChecked()));
+    await cb.nth(1).check();
+    await cb.first().uncheck();
+    assert.ok(await cb.nth(1).isDisabled());
+    assert.ok(!(await cb.nth(1).isChecked()));
     await cb.first().check();
     assert.ok(await button('Autorizar consulta y gestión').isDisabled());
     assert.equal(decisions.length, 0);
@@ -240,6 +248,15 @@ async function exercise(width) {
     await redirect('Autorizar consulta y gestión');
     assert.deepEqual(decisions, ['deny', 'read', 'manage']);
     assert.deepEqual(bounces, ['access_denied', 'allowed', 'allowed']);
+    await open(access);
+    await cb.first().check();
+    await cb.nth(1).check();
+    const executionLabel = 'Autorizar consulta, gestión y registro de ejecuciones';
+    assert.ok(await button(executionLabel).isDisabled());
+    await cb.last().check();
+    await fits();
+    await redirect(executionLabel);
+    assert.deepEqual(decisions, ['deny', 'read', 'manage', 'execute']);
     info.provider = 'Gemini CLI';
     info.canWrite = false;
     wrongDestination = true;
@@ -250,7 +267,7 @@ async function exercise(width) {
     await button('Autorizar consulta').click();
     await idle();
     assert.equal(page.url(), home);
-    assert.equal(bounces.length, 3);
+    assert.equal(bounces.length, 4);
     assert.ok(await alert.innerText());
     assert.equal(changes.length, 0);
 

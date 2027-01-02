@@ -22,6 +22,7 @@ Use Node 24. Run `npm ci`, `npm test` and `npm run build`. The browser trial use
 - [Review team notifications across projects](docs/team.md)
 - [Plan work across projects and link GitHub Issues and pull requests](docs/work.md)
 - [Connect manager assistants with OAuth and MCP](docs/assistants.md)
+- [Supervise assigned implementations and reported tests](docs/work.md)
 - [Review notifications and manage read state](docs/inbox.md)
 - [Compare an original screenshot with the proposed change](docs/comparison.md)
 - [Connect an independent application in TEST](sdk/README.md)
@@ -35,4 +36,4 @@ Use Node 24. Run `npm ci`, `npm test` and `npm run build`. The browser trial use
 - [Setup, limits, release checks and rollback](docs/operations.md)
 - [Connect a website or application](docs/onboarding.md)
 - [Bring in confirmed assistant proposals](docs/solicitudes.md)
-- [Group client approvals and track releases shared from Logs of Change](docs/logs-of-change.md)
+- [Group client approvals and opt into automatic updates from Logs of Change](docs/logs-of-change.md)

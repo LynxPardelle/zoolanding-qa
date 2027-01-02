@@ -4,6 +4,7 @@ import { externalPaths, assistantHttp } from './assistants.mjs';
 import { aws } from './aws.mjs';
 import { REGISTRY, domainName } from './landings.mjs';
 import { githubWebhook } from './github-settings.mjs';
+import { logsWebhook } from './logs-tracking.mjs';
 import { scheduledGithub, runGithub } from './github-sync.mjs';
 import { scheduledSlot, runReminders } from './reminders.mjs';
 const deps = aws(process.env);
@@ -31,6 +32,8 @@ const files = new Map([
   ['/team.js', 'team.js'],
   ['/team.css', 'team.css'],
   ['/work.js', 'work.js'],
+  ['/executions.js', 'executions.js'],
+  ['/executions.css', 'executions.css'],
   ['/deliveries.js', 'deliveries.js'],
   ['/deliveries.css', 'deliveries.css'],
   ['/assignment-mail.js', 'assignment-mail.js'],
@@ -89,6 +92,8 @@ export async function handler(e, context) {
       '/team.js',
       '/team.css',
       '/work.js',
+      '/executions.js',
+      '/executions.css',
       '/deliveries.js',
       '/deliveries.css',
       '/assignment-mail.js',
@@ -119,6 +124,14 @@ export async function handler(e, context) {
       runGithub(deps, () => context.getRemainingTimeInMillis(), trigger),
     );
     return { statusCode, headers, body: '' };
+  }
+  if (path === '/api/logs-hook') {
+    const statusCode = await logsWebhook(deps, e);
+    return {
+      statusCode,
+      headers: { ...headers, 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ ok: statusCode === 200 }),
+    };
   }
   if (method === 'GET' && files.has(path)) {
     const file = files.get(path);

@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { ensure, exact, hash, denied } from './validation.mjs';
+import { ensure, exact, hash, denied, nonce } from './validation.mjs';
 import { boardCapacity } from './work.mjs';
 import { releaseDraft, eligibleDraft } from './release-draft.mjs';
 import { releaseCopy } from './integrations/logs-of-change.mjs';
 
 export const deliveryPaths = new Set(
-  ['delivery-preview', 'delivery-prepare', 'delivery-copy', 'delivery-sync', 'delivery-cancel'].map(
-    (name) => '/api/' + name,
-  ),
+  [
+    'delivery-preview',
+    'delivery-prepare',
+    'delivery-copy',
+    'delivery-sync',
+    'delivery-cancel',
+    'delivery-stop',
+  ].map((name) => '/api/' + name),
 );
 const obsolete = 'La aprobación o la planificación cambió. Actualiza las entregas y revisa los folios.';
 const duplicate = 'Algún folio ya pertenece a otra entrega. Actualiza el historial antes de continuar.';
@@ -36,6 +41,7 @@ function current(tickets, board, ref, checkWork = true) {
 // separate from its history and is discarded on the first successful link.
 export function deliveryView(board, tickets, d) {
   const { id, title, createdAt, refs, receipt, history } = d;
+  const w = d.watch;
   return {
     id,
     title,
@@ -43,6 +49,15 @@ export function deliveryView(board, tickets, d) {
     refs,
     receipt,
     history,
+    ...(w && {
+      tracking: {
+        id: w.id,
+        expiresAt: w.expiresAt,
+        publication: !!w.publication,
+        releaseAt: w.releaseAt ?? null,
+        publicationAt: w.publicationAt ?? null,
+      },
+    }),
     changed: !!receipt && d.digest !== receipt.digest,
     stale: !refs.every((ref) => current(tickets, board, ref, !receipt)),
   };
@@ -97,7 +112,7 @@ function preview(board, tickets, site, refs) {
   };
 }
 
-function validateReceipt(r) {
+export function validateReceipt(r) {
   exact(r, ['orgId', 'projectId', 'releaseId', 'revision', 'version', 'status', 'digest', 'published']);
   for (const v of [r.orgId, r.projectId, r.releaseId])
     ensure(typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v) && !/^loc_/i.test(v));
@@ -116,7 +131,7 @@ function validateReceipt(r) {
 
 // An editor shares a last-observed status. It cannot approve, publish or
 // modify any ticket, and never authorizes a subsequent operation.
-function sync(board, d, r, at) {
+export function sync(board, d, r, at, automatic = false) {
   validateReceipt(r);
   const previous = d.receipt;
   if (!previous) {
@@ -144,14 +159,50 @@ function sync(board, d, r, at) {
     if (previous.version === r.version && previous.published === r.published) return false;
   }
   const { status, revision, version, published } = r;
-  d.history.push({ status, revision, version, published, at });
+  d.history.push({ status, revision, version, published, at, ...(automatic && { automatic: true }) });
   d.receipt = r;
   delete d.copy;
   return true;
 }
 
+// Return each credential only once to the initiating editor. QA keeps
+// independent digests for the two services and a non-secret generation ID.
+function rotateWatch(d, board, session, site, member, mode) {
+  const old = d.watch;
+  const tracking = { remove: [old?.release, old?.publication].filter(Boolean), add: [] };
+  delete d.watch;
+  if (!mode) return { tracking };
+  ensure(['release', 'both'].includes(mode));
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = Math.min(board.ttl, now + 30 * 86400, session.permanent ? Infinity : member.ttl);
+  ensure(Number.isSafeInteger(expiresAt) && expiresAt > now + 30, 'El plazo de seguimiento terminó.', 409);
+  const watch = { expiresAt };
+  d.watch = { id: randomUUID(), expiresAt };
+  for (const kind of mode === 'both' ? ['release', 'publication'] : ['release']) {
+    const key = nonce();
+    watch[kind + 'Key'] = key;
+    const digest = hash(key);
+    d.watch[kind] = digest;
+    tracking.add.push({
+      pk: 'LOC-WATCH#' + digest,
+      sk: 'HOOK',
+      boardPk: board.pk,
+      deliveryId: d.id,
+      project: site.id,
+      watch: kind,
+      sub: session.sub,
+      manager: true,
+      role: 'operator',
+      grantVersion: session.grantVersion,
+      ttl: expiresAt,
+      ...(session.permanent && { permanent: true, username: session.username }),
+    });
+  }
+  return { tracking, watch };
+}
+
 export async function deliveryAction(
-  { store, session, grant, registry, site, window, who },
+  { store, session, grant, registry, site, window, who, member },
   board,
   tickets,
   action,
@@ -163,13 +214,13 @@ export async function deliveryAction(
       !session.connector &&
       !session.portal &&
       !session.invitation &&
-      site.enabled,
+      (site.enabled || action === 'delivery-stop'),
     denied,
     403,
   );
   await store.limit('DELIVERY#' + hash(session.sub), 45);
   const at = new Date().toISOString();
-  let d, releaseClaim;
+  let d, releaseClaim, tracking, watch;
   if (action === 'delivery-preview' || action === 'delivery-prepare') {
     const { refs } = input;
     exact(
@@ -191,10 +242,25 @@ export async function deliveryAction(
     };
     (board.deliveries ??= []).unshift(d);
   } else {
-    exact(input, action === 'delivery-sync' ? ['id', 'receipt'] : ['id']);
+    const enable = action === 'delivery-sync' && Object.hasOwn(input, 'automatic');
+    exact(
+      input,
+      action === 'delivery-sync'
+        ? enable
+          ? ['id', 'receipt', 'automatic', 'watchId']
+          : ['id', 'receipt']
+        : action === 'delivery-stop'
+          ? ['id', 'watchId']
+          : ['id'],
+    );
     d = board.deliveries?.find((entry) => entry.id === input.id);
     ensure(d, 'La entrega no está disponible. Actualiza el historial.', 404);
-    if (action === 'delivery-cancel') {
+    if (enable || action === 'delivery-stop')
+      ensure(input.watchId === (d.watch?.id ?? ''), 'El seguimiento cambió. Actualiza la vista.', 409);
+    if (action === 'delivery-stop') {
+      ensure(d.watch, 'El seguimiento ya está detenido.', 409);
+      ({ tracking } = rotateWatch(d, board, session, site, member, null));
+    } else if (action === 'delivery-cancel') {
       ensure(!d.receipt, 'No puedes descartar una entrega vinculada.', 409);
       board.deliveries = board.deliveries.filter((entry) => entry !== d);
     } else {
@@ -209,7 +275,9 @@ export async function deliveryAction(
       }
       ensure(action === 'delivery-sync', denied, 404);
       const first = !d.receipt;
-      if (!sync(board, d, input.receipt, at)) return { delivery: deliveryView(board, tickets, d) };
+      if (enable) ensure(['release', 'both'].includes(input.automatic));
+      if (!sync(board, d, input.receipt, at) && !enable) return { delivery: deliveryView(board, tickets, d) };
+      if (enable) ({ tracking, watch } = rotateWatch(d, board, session, site, member, input.automatic));
       if (first) releaseClaim = binding(d.receipt);
     }
   }
@@ -229,6 +297,10 @@ export async function deliveryAction(
       ...(releaseClaim && { releaseClaim }),
     },
     registry.version,
+    undefined,
+    tracking,
   );
-  return action === 'delivery-cancel' ? { ok: true } : { delivery: deliveryView(board, tickets, d) };
+  return action === 'delivery-cancel'
+    ? { ok: true }
+    : { delivery: deliveryView(board, tickets, d), ...(watch && { watch }) };
 }

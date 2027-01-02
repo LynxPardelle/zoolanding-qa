@@ -19,10 +19,11 @@ let accessMode = reportEntry && location.hash === '#portal' ? 'portal' : fromLan
 const viaPortal = () => accessMode === 'portal';
 const teamView = () => overviewEntry && location.hash === '#notifications';
 const deliveryView = () => overviewEntry && location.hash === '#deliveries';
-let clearDeliveries;
-function unmountDeliveries() {
-  clearDeliveries?.();
-  clearDeliveries = undefined;
+const executionView = () => overviewEntry && location.hash === '#executions';
+let cleanupDashboard;
+function unmountDashboard() {
+  cleanupDashboard?.();
+  cleanupDashboard = undefined;
 }
 const workView = () => overviewEntry && /^#work(?:\/(QA-\d{3}))?$/.exec(location.hash);
 let overviewFilters, teamFilters, workFilters, deadlineTimer, overviewReload;
@@ -401,7 +402,7 @@ const context = (t) =>
     ' · ',
   );
 function reset() {
-  unmountDeliveries();
+  unmountDashboard();
   epoch++;
   deliveryNote.textContent = '';
   clearTimeout(deadlineTimer);
@@ -486,6 +487,8 @@ async function api(path, body, key) {
         'delivery-copy',
         'delivery-cancel',
         'delivery-sync',
+        'delivery-stop',
+        'execution-cancel',
         'work-save',
         'work-sync',
         'work-issue',
@@ -571,49 +574,55 @@ function validRoute() {
   );
 }
 function refreshOverview() {
-  unmountDeliveries();
+  unmountDashboard();
   overviewRoot.replaceChildren();
   if (pending) overviewReload = true;
   else run(load);
 }
 async function load() {
-  unmountDeliveries();
+  unmountDashboard();
   const runId = ++epoch;
   const notifications = teamView(),
     deliveries = deliveryView(),
+    executions = executionView(),
     work = workView();
-  let result, mountOverview, mountTeam, mountWork, renderDeliveries;
+  let result, mountOverview, mountTeam, mountWork, renderDashboard;
   const started = performance.now();
   try {
     if (overviewEntry) {
       document.title =
-        (deliveries
-          ? 'Entregas'
-          : work
-            ? 'Mi trabajo'
-            : notifications
-              ? 'Notificaciones del equipo'
-              : 'Proyectos de QA') + ' · ZooBeriah';
-      if (work || deliveries) {
+        (executions
+          ? 'Ejecuciones de IA'
+          : deliveries
+            ? 'Entregas'
+            : work
+              ? 'Mi trabajo'
+              : notifications
+                ? 'Notificaciones del equipo'
+                : 'Proyectos de QA') + ' · ZooBeriah';
+      if (work || deliveries || executions) {
         if (!document.querySelector('link[href="/work.css"]')) {
           const style = document.createElement('link');
           style.rel = 'stylesheet';
           style.href = '/work.css';
           document.head.append(style);
         }
-        if (deliveries) {
-          if (!document.querySelector('link[href="/deliveries.css"]')) {
+        if (deliveries || executions) {
+          const css = executions ? '/executions.css' : '/deliveries.css';
+          if (!document.querySelector('link[href="' + css + '"]')) {
             const style = document.createElement('link');
             style.rel = 'stylesheet';
-            style.href = '/deliveries.css';
+            style.href = css;
             document.head.append(style);
           }
-          ({ renderDeliveries } = await import('./deliveries.js'));
+          renderDashboard = executions
+            ? (await import('./executions.js')).renderExecutions
+            : (await import('./deliveries.js')).renderDeliveries;
         } else ({ mountWork } = await import('./work.js'));
       } else if (notifications) ({ mountTeam } = await import('./team.js'));
       else ({ mountOverview } = await import('./overview.js'));
       if (runId !== epoch) return;
-      result = await api(work || deliveries ? 'work' : notifications ? 'team' : 'overview');
+      result = await api(work || deliveries || executions ? 'work' : notifications ? 'team' : 'overview');
     } else {
       result = await api('state');
       if (runId !== epoch) return;
@@ -698,12 +707,39 @@ async function load() {
   );
   if (overviewEntry) {
     overviewRoot.hidden = false;
-    if (deliveries) {
+    if (deliveries || executions) {
       const current = state;
-      const valid = () => current === state && runId === epoch && deliveryView();
-      clearDeliveries = renderDeliveries(overviewRoot, current, {
+      const valid = () =>
+        current === state && runId === epoch && (executions ? executionView() : deliveryView());
+      cleanupDashboard = renderDashboard(overviewRoot, current, {
+        snapshot: async () => {
+          if (!valid() || pending) throw new Error('Vista inactiva.');
+          try {
+            const next = await api('work');
+            if (!valid()) throw new Error('Vista inactiva.');
+            if (next.csrf !== current.csrf || next.project !== current.project || next.role !== current.role)
+              throw Object.assign(new Error('La sesión cambió.'), { status: 401 });
+            if (next.registryVersion !== current.registryVersion) {
+              refreshOverview();
+              throw new Error('Se actualizó el catálogo.');
+            }
+            return next;
+          } catch (error) {
+            if (valid() && [401, 403, 410].includes(error.status)) {
+              reset();
+              showLogin();
+            }
+            throw error;
+          }
+        },
         post: async (path, id, input) => {
-          if (!valid() || pending || !current.projects.some((p) => p.id === id && p.enabled && !p.unreadable))
+          if (
+            !valid() ||
+            pending ||
+            !current.projects.some(
+              (p) => p.id === id && (p.enabled || path === 'delivery-stop') && !p.unreadable,
+            )
+          )
             throw new Error('Actualiza el proyecto antes de continuar.');
           try {
             const result = await api(path, { ...input, project: id });

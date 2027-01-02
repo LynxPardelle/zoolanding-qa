@@ -1454,6 +1454,7 @@ export function mountWork({
   nav.append(
     link('← Todos los proyectos', path, 'op-link'),
     link('Notificaciones', path + '#notifications', 'op-link'),
+    link('Ejecuciones de IA', path + '#executions', 'op-link'),
     link('Entregas', path + '#deliveries', 'op-link'),
   );
   const title = el('h1', 'Mi trabajo');
