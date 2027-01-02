@@ -22,10 +22,19 @@ Use the public HTTPS origin of the QA testing service with the path `/team-tools
 | --- | --- |
 | `qa_list_projects` | List project aliases, availability, unread and pending counts, and links. |
 | `qa_list_tickets` | Filter tickets across projects by folio, status, activity, read flag or impact. Include the project with each folio. Follow `nextOffset` for more results. Report missing data when `partial` is true. |
+| `qa_get_work_context` | Read the technical progress of one task using its exact project alias and folio. See [the handoff](#read-a-work-handoff) below. |
 | `qa_mark_read` | With management permission, set a personal read marker for the current revision only. |
 | `qa_prepare_status` | With management permission, generate a review link for work in progress, a blocker or verification. The link has no authority by itself and stores no proposal. |
 
 Tool results exclude customer text, internal notes, assignment names, images, identities, authentication material and arbitrary links. An administrator reviews the current report, state and revision on the QA origin before confirming a change. Blocking requires a reason. A confirmation is an ordinary human board update with normal opt-in notification rules. An assistant cannot ask the client questions, send messages, close or approve work, use customer credentials, deploy a change or publish a delivery. Keep the [Logs of Change](logs-of-change.md) review independent.
+
+## Read a work handoff
+
+With `qa.read`, ask the assistant to call `qa_get_work_context` with `{"project":"taller","id":"QA-001"}` using the pair from `qa_list_tickets` in place of these synthetic values. Ask for the next step and the link to **Mi trabajo**. No other arguments are accepted.
+
+The response includes the QA status and revision, priority, due date, technical state, known Issue and PR numbers, check times and a suggested next step. A reference's `repositorySlot` is its one-based position in the project's current repository list. Verify the destination in QA before using a number. Repository names, external URLs, assignee names and free-form text stay out of the response.
+
+The tool reads a single project's stored metadata. It does not poll GitHub, mark a notification as read or change a task. A merged PR alone does not prove deployment. A null `deployment` means QA has no recorded deployment for this task. When available, `environment`, `state` and `checkedAt` describe what GitHub reported. Check the actual site separately and leave acceptance to the client.
 
 ## Operations
 

@@ -108,6 +108,10 @@ export async function githubRequest(endpoint, fetchImpl, { token, body, deadline
 }
 
 export async function githubState(url, kind, repos, fetchImpl = fetch, installation) {
+  return (await inspectReference(url, kind, repos, fetchImpl, installation)).state;
+}
+
+export async function inspectReference(url, kind, repos, fetchImpl, installation) {
   const ref = githubReference(url, kind, repos);
   try {
     const { token, deadline } = installation ?? {};
@@ -128,7 +132,7 @@ export async function githubState(url, kind, repos, fetchImpl = fetch, installat
         unavailable,
         502,
       );
-      return data.state;
+      return { state: data.state };
     }
     ensure(
       matches(data.base?.repo?.full_name, ref.repo) &&
@@ -139,9 +143,8 @@ export async function githubState(url, kind, repos, fetchImpl = fetch, installat
       unavailable,
       502,
     );
-    if (data.merged) return 'merged';
-    if (data.state === 'open' && data.draft) return 'draft';
-    return data.state;
+    if (data.merged) return { state: 'merged', publicMerge: data.base.repo.private === false };
+    return { state: data.state === 'open' && data.draft ? 'draft' : data.state };
   } catch (error) {
     if (error instanceof Refusal && error.status === 429) throw new Refusal(429, limited);
     throw new Refusal(502, unavailable);

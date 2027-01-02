@@ -1,6 +1,7 @@
 import { ensure } from '../validation.mjs';
 import { githubReference, githubRequest, githubState } from './github.mjs';
 import { withRepository } from './github-app.mjs';
+import { deploymentForPull } from './github-deployment.mjs';
 
 // Use GitHub's closing relationships, never arbitrary mentions in comments or
 // webhook text. Request only identities and state. Never fetch a PR description.
@@ -16,12 +17,12 @@ const issueFields = `
 const queries = {
   issue: `query QaIssue($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
-      nameWithOwner issue(number: $number) { ${issueFields} }
+      nameWithOwner isPrivate issue(number: $number) { ${issueFields} }
     }
   }`,
   pr: `query QaPull($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
-      nameWithOwner pullRequest(number: $number) {
+      nameWithOwner isPrivate pullRequest(number: $number) {
         ${pullFields}
         closingIssuesReferences(first: 10) { nodes { ${issueFields} } }
       }
@@ -82,7 +83,13 @@ async function lookup(url, kind, repos, config, fetchImpl) {
       ensure(!response?.errors && same(data?.nameWithOwner, repo));
       if (kind === 'issue') {
         ensure(data.issue?.number === number);
-        return issueState(data.issue, repo);
+        const linked = issueState(data.issue, repo);
+        if (linked.prState === 'merged' && data.isPrivate === false) {
+          const ref = githubReference(linked.pr, 'pr', [repo]);
+          const deployment = await deploymentForPull(repo, ref.number, fetchImpl, { token, deadline });
+          if (deployment) linked.deployment = deployment;
+        }
+        return linked;
       }
       const pr = data.pullRequest;
       ensure(pr?.number === number);
@@ -94,6 +101,13 @@ async function lookup(url, kind, repos, config, fetchImpl) {
           if (!same(issue?.repository?.nameWithOwner, repo)) continue;
           const linked = issueState(issue, repo);
           if (linked.pr === href && linked.prState === prState) issues.set(issue.number, linked);
+        }
+      }
+      if (prState === 'merged' && data.isPrivate === false) {
+        const deployment = await deploymentForPull(repo, number, fetchImpl, { token, deadline });
+        if (deployment) {
+          for (const linked of issues.values()) linked.deployment = deployment;
+          return { prState, issues, deployment };
         }
       }
       return { prState, issues };

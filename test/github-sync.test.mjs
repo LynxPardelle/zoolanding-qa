@@ -4,6 +4,7 @@ import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { REGISTRY, compiled } from '../src/landings.mjs';
 import { githubTransaction, runGithub, scheduledGithub } from '../src/github-sync.mjs';
 import { githubWebhook } from '../src/github-settings.mjs';
+import { changeWork, workFields } from '../src/work.mjs';
 
 const exposed = 'Example/Public';
 const selected = 'Team/Private';
@@ -180,6 +181,161 @@ function fixture() {
   };
   return { add, registry, reads, writes, slots, calls, deps, app };
 }
+
+function deployFixture() {
+  const f = fixture();
+  f.registry.github.installed = [selected];
+  const { board, site, window } = f.add(
+    'sample',
+    [plan(selected, 8, { pr: url(selected, 14, 'pr') })],
+    [selected],
+  );
+  const sha = 'a'.repeat(40);
+  const now = new Date().toISOString();
+  const last = {
+    environment: 'tst',
+    state: 'SUCCESS',
+    createdAt: now,
+    logUrl: 'https://github.com/' + selected + '/actions/runs/123/job/456',
+  };
+  const entry = { environment: 'tst', task: 'deploy', commitOid: sha, createdAt: now, latestStatus: last };
+  const merged = {
+    state: 'MERGED',
+    number: 14,
+    mergedAt: now,
+    mergeCommit: { oid: sha, deployments: { nodes: [entry] } },
+  };
+  const repository = { ...repoInfo, isPrivate: false, pullRequest: merged };
+  const run = {
+    id: 123,
+    status: 'completed',
+    conclusion: 'success',
+    repository: { full_name: selected, private: false },
+    head_sha: sha,
+    path: '.github/workflows/deploy-serverless-tst.yml',
+    event: 'push',
+  };
+  const original = f.deps.githubFetch;
+  let reads = 0;
+  f.app.graph = (n, query) =>
+    query.startsWith('query QaPullDeployment')
+      ? Response.json({ data: { repository } })
+      : Response.json({
+          data: {
+            repository: { ...repoInfo, isPrivate: false, issue: issue(n, [pull(14, { state: 'MERGED' })]) },
+          },
+        });
+  f.deps.githubFetch = async (endpoint, opts) => {
+    if (endpoint === 'https://api.github.com/repos/' + selected + '/actions/runs/123') {
+      assert.ok(opts.headers.authorization);
+      assert.equal(opts.method, 'GET');
+      assert.equal(opts.redirect, 'error');
+      reads++;
+      return Response.json(run);
+    }
+    const r = await original(endpoint, opts);
+    if (endpoint.endsWith('/pulls/14')) {
+      const data = await r.json();
+      data.base.repo.private = false;
+      return Response.json(data);
+    }
+    return r;
+  };
+  return { ...f, board, site, window, repository, entry, last, run, reads: () => reads };
+}
+
+test('a scheduled recheck verifies the merged SHA, environment and specific deployment run without moving QA', async () => {
+  const f = deployFixture();
+  const before = structuredClone(f.board.tickets);
+  assert.deepEqual(await runGithub(f.deps), { ...blank, checked: 2, updated: 1 });
+  const work = f.board.work['QA-001'];
+  assert.equal(work.deployment.environment, 'testing');
+  assert.equal(work.deployment.state, 'success');
+  assert.ok(Date.parse(work.deployment.checkedAt));
+  assert.deepEqual(Object.keys(work.deployment).sort(), ['checkedAt', 'environment', 'state']);
+  assert.equal(f.reads(), 1);
+  assert.deepEqual(before, f.board.tickets);
+  assert.equal(work.workVersion, 5);
+  f.run.path = '.github/workflows/publish-ssr-artifact.yml';
+  await runGithub(f.deps, undefined, { repo: selected, kind: 'pr', number: 14 });
+  assert.ok(!f.board.work['QA-001'].deployment);
+  assert.equal(f.board.work['QA-001'].prState, 'merged');
+});
+
+test('an Issue can discover a merged PR and its deployment in one pass', async () => {
+  const f = deployFixture();
+  f.board.work['QA-001'].pr = '';
+  const result = await runGithub(f.deps);
+  assert.equal(result.updated, 1);
+  const w = f.board.work['QA-001'];
+  assert.equal(w.prAuto, true);
+  assert.equal(w.deployment.state, 'success');
+  assert.equal(f.reads(), 1);
+});
+
+test('ambiguous, private, stale, unrelated or missing deployments cannot confirm a release', async () => {
+  for (const alter of [
+    (f) => (f.repository.isPrivate = true),
+    (f) => (f.entry.commitOid = 'b'.repeat(40)),
+    (f) => (f.entry.task = 'build'),
+    (f) => (f.entry.environment = 'preview'),
+    (f) => (f.last.environment = 'prod'),
+    (f) => (f.last.state = 'INACTIVE'),
+    (f) => (f.last.createdAt = '2000-01-01T00:00:00Z'),
+    (f) => (f.last.logUrl = 'https://example.test/logs'),
+    (f) => (f.last.logUrl = f.last.logUrl.replace(selected, exposed)),
+    (f) => (f.entry.latestStatus = null),
+    (f) => (f.run.repository.full_name = exposed),
+    (f) => (f.run.head_sha = 'b'.repeat(40)),
+    (f) => (f.run.event = 'pull_request'),
+    (f) => (f.run.conclusion = 'cancelled'),
+    (f) => (f.run.id = 999),
+    (f) => (f.run.path = '.github/workflows/deploy-production.yml'),
+    (f) => (f.run.path = '.github/workflows/checks.yml'),
+    (f) => (f.app.graph = () => Response.json({ errors: [{}] })),
+  ]) {
+    const f = deployFixture();
+    alter(f);
+    const result = await runGithub(f.deps, undefined, { repo: selected, kind: 'pr', number: 14 });
+    assert.equal(result.updated, 1);
+    assert.equal(f.board.work['QA-001'].prState, 'merged');
+    assert.equal(f.board.work['QA-001'].deployment, undefined, alter.toString());
+    assert.ok(!f.calls.some((c) => c.path.includes(exposed)));
+  }
+});
+
+test('manual refresh updates only deployment metadata and clears it after detaching the PR', async () => {
+  const f = deployFixture();
+  const ctx = {
+    store: { limit: async () => {}, save: async () => {} },
+    session: { sub: 'operator' },
+    registry: f.registry,
+    site: f.site,
+    window: f.window,
+    getGitHub: f.deps.getGitHub,
+  };
+  let version = 5;
+  const target = () => ({ id: 'QA-001', revision: 6, workVersion: version++ });
+  for (const [status, expected] of [
+    ['IN_PROGRESS', 'pending'],
+    ['FAILURE', 'failure'],
+    ['SUCCESS', 'success'],
+  ]) {
+    f.last.state = status;
+    f.run.status = status === 'IN_PROGRESS' ? 'in_progress' : 'completed';
+    f.run.conclusion = status === 'SUCCESS' ? 'success' : 'failure';
+    await changeWork(ctx, f.board, target(), true, f.deps.githubFetch);
+    assert.equal(workFields(f.board, f.board.tickets[0], [selected]).deployment.state, expected);
+  }
+  await changeWork(
+    ctx,
+    f.board,
+    { ...target(), issue: url(selected, 8), pr: '', assignee: 'qa-user', due: '', priority: 'high' },
+    false,
+  );
+  assert.ok(!f.board.work['QA-001'].deployment);
+  assert.equal(f.board.tickets[0].status, 'doing');
+});
 
 test('one authenticated Issue query discovers a unique closing PR and only advances the planning version', async () => {
   const f = fixture();

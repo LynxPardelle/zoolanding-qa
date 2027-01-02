@@ -182,6 +182,7 @@ async function exercise(width) {
     await button('Ya inicié sesión').click();
     await idle();
     assert.equal(await page.locator('.endpoint code').textContent(), origin + '/team-tools');
+    assert.match(await page.locator('#work').innerText(), /qa_get_work_context/);
     assert.deepEqual(await page.locator('.connect-grid h2').allTextContents(), [
       'Claude',
       'ChatGPT',
@@ -213,6 +214,8 @@ async function exercise(width) {
     await button('Ya inicié sesión').click();
     await idle();
     assert.equal(await page.locator('#title').innerText(), 'Conectar ChatGPT');
+    assert.match(await page.locator('#work').innerText(), /números de Issues y PR/);
+    assert.match(await page.locator('#work').innerText(), /estado de despliegue que informe GitHub/);
     assert.equal(await page.locator('#work code').innerText(), destination);
     assert.equal(await cb.count(), 2);
     assert.ok(await button('Autorizar consulta').isDisabled());

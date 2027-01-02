@@ -2,6 +2,7 @@ import { REGISTRY, compiled } from './landings.mjs';
 import { boardCapacity, workFields, workRepos } from './work.mjs';
 import { githubReference, githubState } from './integrations/github.mjs';
 import { appState } from './integrations/github-app.mjs';
+import { installedPull } from './integrations/github-deployment.mjs';
 import { issueWithPull, pullWithIssues } from './integrations/github-discovery.mjs';
 import { ensure } from './validation.mjs';
 
@@ -305,6 +306,9 @@ export async function runGithub(
                 ? await issueWithPull(href, [repo], app, githubFetch)
                 : await pullWithIssues(href, [repo], app, githubFetch);
             state = related[kind + 'State'];
+          } else if (kind === 'pr') {
+            related = await installedPull(href, [repo], app, githubFetch);
+            state = related.prState;
           } else state = await appState(href, kind, [repo], app, githubFetch);
         } else {
           state = await githubState(href, kind, [repo], githubFetch);
@@ -317,6 +321,10 @@ export async function runGithub(
       for (const { board, work, discover, candidate, number } of links) {
         const found = candidate ? related?.issues?.get(number) : related;
         if (candidate && !found) continue;
+        if ((kind === 'pr' && state) || (discover && found?.pr)) {
+          delete work.deployment;
+          if (found?.deployment) work.deployment = found.deployment;
+        }
         if (discover && found?.pr) attach(work, found, at);
         else record(work, kind, state, at);
         dirty.set(board.pk, board);
