@@ -57,6 +57,18 @@ async function exercise(width) {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.name));
+  // Isolate the user's clipboard and exercise both permission outcomes.
+  await page.addInitScript(() => {
+    window.copies = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        async writeText(text) {
+          if (window.copies.length) throw new Error('Denied');
+          window.copies.push(text);
+        },
+      },
+    });
+  });
   const a = project(
     'taller',
     'Taller Ámbar',
@@ -695,6 +707,26 @@ async function exercise(width) {
     await openTask();
     assert.match(await sheet.innerText(), /Closes #21/);
     assert.equal(await create.count(), 0);
+    const beforePrompt = writes.length;
+    await sheet.getByText('Instrucciones para IA').click();
+    const prompt = await sheet.locator('.work-prompt').innerText();
+    assert.ok(prompt.includes('qa_get_work_context con {"project":"estudio","id":"QA-001"}'));
+    assert.doesNotMatch(
+      prompt,
+      /@|\.test|https:|github\.com|Estudio Norte|Nota interna|Solicitud privada|Contactar|taller/,
+    );
+    assert.deepEqual(await page.evaluate(() => window.copies), []);
+    assert.equal(
+      await sheet.getByRole('link', { name: /Conectar asistentes/ }).getAttribute('href'),
+      '/assistants',
+    );
+    await fits();
+    await click('Copiar instrucciones');
+    await sheet.getByText(/Instrucciones copiadas/).waitFor();
+    await click('Copiar instrucciones');
+    await sheet.getByText(/Copia manualmente/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copies), [prompt]);
+    assert.equal(writes.length, beforePrompt);
     await click('Cancelar');
     Object.assign(task, {
       pr,
@@ -717,6 +749,43 @@ async function exercise(width) {
     page.once('dialog', (d) => d.accept());
     await click('Cancelar');
     await click('Limpiar filtros');
+    const merged = { pr, prState: 'merged', developmentState: 'validation' };
+    const testing = { environment: 'testing', state: 'success', checkedAt };
+    target.tickets = [
+      ticket(1, { ...merged, deployment: testing }),
+      ticket(2, { ...merged, deployment: { ...testing, state: 'failure', environment: 'production' } }),
+      ticket(3, { ...merged, deployment: { ...testing, state: 'pending', environment: 'development' } }),
+      ticket(4, merged),
+      ticket(5, { ...merged, deployment: { ...testing, checkedAt: 'invalid' } }),
+      ticket(6, { pr, prState: 'open', deployment: testing }),
+      ticket(7, { ...merged, deployment: { ...testing, environment: 'production' } }),
+      ticket(8, { ...merged, deployment: { ...testing, environment: 'development' } }),
+    ];
+    await click('Actualizar');
+    if (width <= 720 && !(await page.locator('.work-filters').isVisible())) await click('Filtros y orden');
+    await filter('project', 'estudio');
+    assert.equal(await row('estudio', 'QA-006').locator('.work-deploy').count(), 0);
+    for (const [option, expected, label] of [
+      ['deploy-failure', 1, 'Despliegue fallido · Producción'],
+      ['deploy-pending', 1, 'Despliegue pendiente · Desarrollo'],
+      ['deployed-development', 1, 'Despliegue exitoso · Desarrollo'],
+      ['deployed-production', 1, 'Despliegue exitoso · Producción'],
+      ['deploy-unknown', 2, 'Despliegue sin confirmar'],
+      ['deployed-testing', 1, 'Despliegue exitoso · Testing'],
+    ]) {
+      await filter('github', option);
+      assert.equal(await rows.count(), expected);
+      assert.equal(await rows.first().locator('.work-deploy').innerText(), label);
+      assert.match(await rows.first().innerText(), /Para validar/);
+      await fits();
+    }
+    await openTask();
+    assert.match(await sheet.innerText(), /Estado informado por GitHub.*CT\./);
+    assert.match(await sheet.innerText(), /Comprueba el cambio/);
+    await fits();
+    await click('Cancelar');
+    await click('Limpiar filtros');
+    target.tickets = [task];
     Object.assign(task, { pr: '', prState: '', prAuto: false, prSuppressed: true, developmentState: 'todo' });
     await click('Actualizar');
     await openTask();

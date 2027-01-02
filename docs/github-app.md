@@ -16,6 +16,14 @@ In **Mi trabajo → Editar → Crear Issue**, choose the destination and enter o
 
 If delivery is uncertain, refresh and open **Revisar Issues**. After 30 seconds, link the existing Issue manually. Only if you confirmed that nothing was created should a permanent manager use **Desbloquear creación** and review a new draft. Never resend automatically after a timeout. Resolve pending publications before detaching a repository.
 
+## Deployment evidence
+
+For a verified installation on a public repository, manual checks, scheduled reconciliation and PR discovery can enrich a merged PR with the latest GitHub Deployment for its exact merge commit. This uses the existing single-repository grant. No additional scheduler, trigger, write permission or Actions dispatch is required. Use **Consultar estado en GitHub** after a rollout or wait for the next eligible batch. A PR webhook that arrives before deployment finishes may initially show an unconfirmed environment.
+
+QA reads the [commit's deployments](https://docs.github.com/en/graphql/reference/commits) and checks the latest deployment status and its corresponding [Actions run](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run). The deployment must follow the merge, target the same commit and repository, and refer to a deployment job in a push or manual workflow. A completed successful job and workflow are both needed for success. QA uses the run ID to construct a fixed GitHub API endpoint. Logs, URLs, branch names and payloads are never stored on the board.
+
+Use a GitHub environment named `dev` or `development`, `test`, `testing` or `tst`, or `production` or `prod`. Supported workflow filenames are `deploy-<environment>.yml`, `deploy-serverless-<environment>.yml` and `deploy.yml` (matching branch), including the `.yaml` extension. QA checks the normalized environment. A missing match, artifact-only build, other commit, private repository, unavailable grant or unrecognized workflow leaves deployment unconfirmed. The board stores only environment, state and observation time. This is a record of the last check for that commit. Validate the actual running application separately. No QA decision, notification or publication is triggered.
+
 ## Deployment and operations
 
 Use [the dedicated template](../infra/testing-github.yaml) in the same account and region as QA TEST. Supply its existing Runtime role. Follow the [storage migration and rollback procedure](github-storage.md) for existing installations. The normal runtime can read a scoped encrypted parameter and create a new one without overwriting an existing version. Start with the schedule disabled. After deploying a compatible TEST build, check the single target, invocation permission and active registry, then enable the rule and dashboard switch. Both must be enabled for scheduled reconciliation.

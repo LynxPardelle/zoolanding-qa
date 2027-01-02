@@ -32,6 +32,14 @@ For installed repositories, [link a PR to an Issue](https://docs.github.com/en/i
 
 The GitHub filter shows **Por iniciar** for an open Issue, **En desarrollo** for a draft PR, **En revisión de código** for an open PR and **Para validar** for a merge. A closed unmerged PR or an Issue closed without a known PR outcome shows **Requiere atención**. These technical states reflect the most recent successful checks. Reopening can move them backwards. QA workflow, client approval and deployment stay separate.
 
+## Deployment and validation
+
+After a merge, use the **GitHub** filter to find successful deployments by environment, pending attempts, failures or **Despliegue sin confirmar**. This last label means QA has no matching evidence for that PR. Open **Editar** to check the last observation time in Central Time. GitHub may report a successful job for artifact generation alone. Check the actual page or application in the target environment before requesting validation. These indicators cannot start a deployment or approve a report.
+
+## Ask an authorized assistant
+
+Open **Editar → Instrucciones para IA**. Review the project alias and folio and select **Copiar instrucciones**. If the browser blocks clipboard access, copy the preview manually. Paste it into an [authorized team assistant](assistants.md). The prompt asks the read-only `qa_get_work_context` tool to summarize technical progress, deployment and QA separately. Only the project key and folio are inserted into the standard prompt. The button neither sends a message nor supplies an access token. The assistant reads the saved task after authorization. Save any local edits first if they should be reflected.
+
 ## Access, verification and recovery
 
 Only active TEST managers can use the aggregate and planning writes. Existing project operators still see the assignee. The client views receive no planning metadata. Writes check the registry, project window, grant, session and board version. The ticket revision and work version detect concurrent edits. On conflict, keep the draft, refresh and reconcile the newer data before saving. Work changes have a separate audit record and leave the customer revision, read markers, dates of client activity and approvals intact. Unavailable or deferred projects have a visible warning. Open a deferred project first to prioritize it in the next response.

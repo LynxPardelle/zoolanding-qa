@@ -19,6 +19,13 @@ const stages = {
   validation: 'Para validar',
   attention: 'Requiere atención',
 };
+const environments = { development: 'Desarrollo', testing: 'Testing', production: 'Producción' };
+const deployments = {
+  success: 'Despliegue exitoso',
+  pending: 'Despliegue pendiente',
+  failure: 'Despliegue fallido',
+};
+const unconfirmed = 'Despliegue sin confirmar';
 const clock = new Intl.DateTimeFormat('es-MX', {
   dateStyle: 'medium',
   timeStyle: 'short',
@@ -84,6 +91,71 @@ function group(style, ...children) {
 }
 function boardUrl(p, t) {
   return '/board?project=' + encodeURIComponent(p.id) + '#ticket=' + encodeURIComponent(t.id);
+}
+
+// A merge is evidence of integration only. Use the server's separate deployment observation.
+function deployment(t, p) {
+  if (t.prState !== 'merged' || !address(t.pr, 'pull', p.repos)) return null;
+  const d = t.deployment;
+  if (
+    !d ||
+    !Object.hasOwn(environments, d.environment) ||
+    !Object.hasOwn(deployments, d.state) ||
+    typeof d.checkedAt !== 'string' ||
+    !Number.isFinite(Date.parse(d.checkedAt))
+  )
+    return { state: 'unknown', label: unconfirmed };
+  return {
+    state: d.state,
+    environment: d.environment,
+    label: deployments[d.state] + ' · ' + environments[d.environment],
+    checked: 'Estado informado por GitHub. Consulta del ' + clock.format(new Date(d.checkedAt)) + ' CT.',
+  };
+}
+
+function deploymentBadge(observation) {
+  const badge = el('span', observation.label, 'work-deploy ' + observation.state);
+  if (observation.checked) badge.title = observation.checked;
+  return badge;
+}
+
+// Copy only the validated project and folio. The assistant still needs its own manager grant.
+function assistantPrompt(project, id) {
+  const details = el('details', null, 'work-assistant');
+  const prompt =
+    'Consulta qa_get_work_context con ' +
+    JSON.stringify({ project, id }) +
+    '. Resume el avance técnico, el despliegue informado por GitHub y el estado de QA por separado. ' +
+    'Si faltan datos, indícalo. Sugiere el siguiente paso sin modificar nada.';
+  const preview = el('p', prompt, 'work-prompt');
+  const status = el('p', null, 'op-muted');
+  status.setAttribute('role', 'status');
+  const copy = button(
+    'Copiar instrucciones',
+    async () => {
+      try {
+        await navigator.clipboard.writeText(prompt);
+        status.textContent = 'Instrucciones copiadas. Pégalas en tu asistente autorizado.';
+      } catch {
+        if (!preview.isConnected) return;
+        window.getSelection()?.selectAllChildren(preview);
+        status.textContent = 'Copia manualmente el texto de la vista previa.';
+      }
+    },
+    'secondary',
+  );
+  details.append(
+    el('summary', 'Instrucciones para IA'),
+    el(
+      'p',
+      'Revisa el alias del proyecto y el folio antes de compartirlos. El asistente consultará los datos guardados con tu autorización.',
+      'op-muted',
+    ),
+    preview,
+    group('work-draft', copy, link('Conectar asistentes ↗', '/assistants', 'work-gh-link', true)),
+    status,
+  );
+  return details;
 }
 
 function sheet(panel, title, subtitle, submitLabel) {
@@ -541,6 +613,8 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
   );
   const assignee = input('assignee', 'text', t.assignee, 'Sin asignar');
   if (t.context) body.append(el('p', t.context, 'work-context'));
+  if (/^[a-z][a-z0-9-]{0,49}$/.test(p.id) && /^QA-\d{3}$/.test(t.id))
+    body.append(assistantPrompt(p.id, t.id));
   const options = el('datalist');
   options.id = 'work-aliases';
   for (const alias of new Set([me, ...aliases])) {
@@ -755,6 +829,28 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
     if (!t.issuePending && (t.issue || t.pr)) {
       if (stages[t.developmentState])
         body.append(el('strong', 'Avance técnico · ' + stages[t.developmentState]));
+      const observed = deployment(t, p);
+      if (observed)
+        body.append(
+          group(
+            'work-cell',
+            deploymentBadge(observed),
+            el(
+              'p',
+              observed.checked || 'El PR se integró. Falta evidencia del ambiente de despliegue.',
+              'op-muted',
+            ),
+            ...(observed.state === 'success'
+              ? [
+                  el(
+                    'p',
+                    'GitHub puede confirmar solo la generación del artefacto. Comprueba el cambio en el sitio o la aplicación.',
+                    'op-muted',
+                  ),
+                ]
+              : []),
+          ),
+        );
       const check = button(
         'Consultar estado en GitHub',
         () => {
@@ -816,7 +912,7 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
   open();
 }
 
-function workRow({ p, t }, edit, state, person, mark) {
+function workRow({ p, t, observed }, edit, state, person, mark) {
   const row = el('li');
   row.dataset.project = p.id;
   row.dataset.id = t.id;
@@ -861,6 +957,7 @@ function workRow({ p, t }, edit, state, person, mark) {
   const git = group('work-cell work-git', el('span', 'GitHub', 'work-key'), gitLinks(t, p));
   if (stages[t.developmentState])
     git.append(el('span', stages[t.developmentState], 'work-stage ' + t.developmentState));
+  if (observed) git.append(deploymentBadge(observed));
   const open = button('Editar', edit, 'secondary work-edit');
   open.setAttribute('aria-label', 'Editar ' + scope);
   row.append(identity, assigned, due, urgency, git, open);
@@ -919,6 +1016,7 @@ export function mountWork({
     p.tickets.map((t) => ({
       p,
       t,
+      observed: deployment(t, p),
       search: normalize(
         [
           p.title,
@@ -968,6 +1066,15 @@ export function mountWork({
   };
   const git = {
     ...Object.fromEntries(Object.keys(stages).map((key) => [key, (t) => t.developmentState === key])),
+    ...Object.fromEntries(
+      Object.keys(environments).map((key) => [
+        'deployed-' + key,
+        (_, d) => d?.state === 'success' && d.environment === key,
+      ]),
+    ),
+    'deploy-failure': (_, d) => d?.state === 'failure',
+    'deploy-pending': (_, d) => d?.state === 'pending',
+    'deploy-unknown': (_, d) => d?.state === 'unknown',
     pending: (t) => !!t.issuePending,
     detected: (t) => !!t.prAuto && !!t.pr,
     none: (t) => !t.issue && !t.pr,
@@ -1179,6 +1286,13 @@ export function mountWork({
       ['detected', 'PR detectado'],
       ['pending', 'Revisar publicación'],
       ...Object.entries(stages),
+      ...Object.entries(environments).map(([key, env]) => [
+        'deployed-' + key,
+        deployments.success + ' · ' + env,
+      ]),
+      ['deploy-failure', deployments.failure],
+      ['deploy-pending', deployments.pending],
+      ['deploy-unknown', unconfirmed],
     ]),
   );
   filter(
@@ -1256,11 +1370,11 @@ export function mountWork({
     ).length;
     expand.textContent = 'Filtros y orden' + (count ? ' · ' + count : '');
     const matches = rows.filter(
-      ({ p, t, search }) =>
+      ({ p, t, search, observed }) =>
         (!f.project || p.id === f.project) &&
         (!f.assignee || aliasKey(t.assignee) === aliasKey(f.assignee)) &&
         (!f.priority || (t.priority || 'none') === f.priority) &&
-        (!f.github || git[f.github](t)) &&
+        (!f.github || git[f.github](t, observed)) &&
         (!term || search.includes(term)),
     );
     for (const tab of tabs.children) {

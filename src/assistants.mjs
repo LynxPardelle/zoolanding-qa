@@ -323,10 +323,20 @@ async function invoke(deps, raw, headers) {
   const canWrite = session.allowed.includes('qa.manage');
   await store.limit('MCP#USER#' + hash(session.sub), 90);
   let registry;
-  const snapshot = async () => {
+  const snapshot = async (workProject) => {
     await store.limit('MCP#SNAPSHOT#' + hash(session.sub), 18);
     registry = await store.get(REGISTRY);
-    const rows = await overview({ store, registry, now: now(), team: session });
+    // One project for a work handoff. Use the dashboard's validated workFields
+    // projection, without fetching assignments or other projects' boards.
+    const view = workProject
+      ? { ...registry, projects: registry.projects.filter((site) => site?.id === workProject) }
+      : registry;
+    const rows = await overview({
+      store,
+      registry: view,
+      now: now(),
+      ...(workProject ? { work: true } : { team: session }),
+    });
     await validateGrant(deps, session);
     ensure((await store.get(REGISTRY))?.version === registry.version, denied, 409);
     for (const row of rows) if (row.endsAt != null && row.endsAt <= now()) row.tickets = [];
