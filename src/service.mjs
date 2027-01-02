@@ -11,13 +11,14 @@ import { reminderEnabled, reminderSettings } from './reminders.mjs';
 import { requestPortal, confirmPortal, validLink } from './portal-auth.mjs';
 import { portalContext, portalList, linkPortal, removeBinding } from './portal.mjs';
 import { overview } from './overview.mjs';
-import { preferences, deliver } from './alerts.mjs';
+import { preferences, deliver, portalAlerts } from './alerts.mjs';
 import { sanitizeShot } from './screenshot.mjs';
 import { changeRound, roundView, intakeRound, writable } from './rounds.mjs';
 import { Board } from './board.mjs';
 import { invite, redeem, latestKey, unavailable } from './invitation.mjs';
 import { adminName, permanentAdmin, validPassword } from './administrator.mjs';
 import { discover } from './discovery.mjs';
+import { checkTesting, testingMode } from './testing-check.mjs';
 import { REGISTRY, rootPk, configure, compiled, publicLanding } from './landings.mjs';
 import { lookupClient, changeClient, publicClients } from './clients.mjs';
 import { hash, nonce, ensure, exact, denied, parseBody, Refusal } from './validation.mjs';
@@ -91,6 +92,7 @@ export function createService({
   getGitHub,
   saveGitHub,
   discovery = discover,
+  readPage,
 }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
     let landingHeaders;
@@ -121,6 +123,7 @@ export function createService({
           ['/api/portal-state', '/api/state'],
           ['/api/portal-report', '/api/report'],
           ['/api/portal-reminders', '/api/reminders'],
+          ['/api/portal-alerts', '/api/instant-alerts'],
           ['/api/portal-read', '/api/read'],
           ['/api/portal-answer', '/api/answer'],
           ['/api/portal-decision', '/api/decision'],
@@ -695,6 +698,42 @@ export function createService({
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
+      const checkContext = { ...ctx, getGitHub, githubFetch, readPage };
+      const human = testing && operator && !portal && !session.connector && !session.invitation;
+      if (path === '/api/testing-check') {
+        ensure(human && site?.enabled, denied, 403);
+        exact(input, ['id', 'revision', 'workVersion']);
+        const ticket = current.tickets.find((t) => t.id === input.id);
+        ensure(
+          ticket &&
+            ticket.revision === input.revision &&
+            (current.work?.[ticket.id]?.workVersion ?? 0) === input.workVersion,
+          conflict,
+          409,
+        );
+        const result = await checkTesting(checkContext, current, ticket);
+        const [access, still, sites, fresh] = await Promise.all([
+          store.get(grant),
+          store.get(sessionKey),
+          store.get(REGISTRY),
+          store.get(key),
+        ]);
+        ensure(
+          still?.ttl > now() &&
+            access?.grantVersion === session.grantVersion &&
+            access?.role === 'operator' &&
+            (!manager || access.manageLandings === true) &&
+            (permanent ? permanentAdmin(access, stage, sub, session.username) : authorized(access, stage)),
+          denied,
+          403,
+        );
+        ensure(
+          sites?.version === registry.version && fresh?.version === current.version && fresh?.ttl > now(),
+          conflict,
+          409,
+        );
+        return json(result);
+      }
       if (
         [
           '/api/work-save',
@@ -746,6 +785,10 @@ export function createService({
         ensure(portal && reminderEnabled(registry), denied, 403);
         return json(await reminderSettings(ctx, input));
       }
+      if (path === '/api/instant-alerts') {
+        ensure(portal && followup, denied, 403);
+        return json(await portalAlerts(ctx, input));
+      }
       if (path === '/api/alerts') {
         ensure(alerts, denied, 403);
         await store.limit('ALERT#' + who, 20);
@@ -795,8 +838,12 @@ export function createService({
       }
       if (read) {
         const reminders = portal && reminderEnabled(registry) ? await reminderSettings(ctx) : null;
+        const instantAlerts = portal && followup ? await portalAlerts(ctx) : null;
         if (portal) await context.recheck(Math.min(current.ttl ?? Infinity, member.ttl), grant, project);
         const tickets = board.list(operator).filter((t) => operator || mine(t));
+        if (human && site?.enabled)
+          for (const t of tickets)
+            if (t.roundId !== undefined && testingMode(registry, site, t)) t.testingCheck = true;
         if (followup && current.after)
           for (const t of tickets)
             if (current.after[t.id] && ['awaiting', 'done'].includes(t.status)) t.hasAfterScreenshot = true;
@@ -844,7 +891,7 @@ export function createService({
               operator,
               manager && site.enabled && !(window?.endsAt <= now()),
             ),
-            ...(!operator &&
+            ...((!operator || (human && !manager)) &&
               site.enabled && {
                 reviewSite: {
                   domain: site.domain,
@@ -857,6 +904,7 @@ export function createService({
           ...(followup && { screenshots: true }),
           ...(followup && rounds && { comparison: true }),
           ...(reminders && { reminders }),
+          ...(instantAlerts && { instantAlerts }),
           ...(alerts && (!window || window.endsAt > now()) && { alerts: await preferences(ctx) }),
           title: cat.title,
           pages: pages.filter((p) => operator || p.id !== 'intake'),
@@ -869,7 +917,7 @@ export function createService({
         });
       }
       await store.limit('WRITE#' + who, 45);
-      let result, bytes;
+      let result, bytes, testingKind;
       const ticket = current.tickets.find((t) => t.id === input.id);
       const priorStatus = ticket?.status;
       const changingRound = path === '/api/rounds';
@@ -942,6 +990,17 @@ export function createService({
           ensure(current.owners[input.id] !== 'integration' || path !== '/api/ask', denied, 409);
           if (path === '/api/update' && testing) {
             ensure((input.workVersion ?? 0) === (current.work?.[input.id]?.workVersion ?? 0), conflict, 409);
+            if (
+              input.status === 'awaiting' &&
+              ticket?.roundId !== undefined &&
+              testingMode(registry, site, ticket)
+            ) {
+              ensure(human && site.enabled, denied, 403);
+              ensure(ticket.status === 'verify' && ticket.revision === input.revision, conflict, 409);
+              testingKind = (await checkTesting(checkContext, current, ticket, input)).kind;
+              delete input.reviewed;
+              delete input.testingStamp;
+            }
             delete input.workVersion;
           }
           if (path === '/api/update' && Object.hasOwn(input, 'afterScreenshot')) {
@@ -986,6 +1045,7 @@ export function createService({
           ticket: result.id,
           revision: result.revision,
           status: result.status,
+          ...(testingKind && { testingKind }),
           at: new Date().toISOString(),
           ...(stage === 'testing' && { ttl: current.ttl }),
         },
@@ -1006,16 +1066,27 @@ export function createService({
           current.tickets.find((t) => t.id === result.id),
         ).catch(() => {});
       // An SES outage cannot roll back a ticket or turn a committed write into a retry.
+      let delivery;
       if (followup && registry.invitations === true && notify && !importing && !changingRound) {
-        await deliver(ctx, {
+        delivery = await deliver(ctx, {
           action: path.slice(5),
           id: result.id,
+          revision: result.revision,
           status: result.status,
           owner: current.owners[result.id],
           priorStatus,
-        }).catch(() => {});
+        }).catch(() => 'unconfirmed');
       }
-      return json(changingRound ? { ok: true, ...result } : { id: result.id, status: result.status });
+      return json(
+        changingRound
+          ? { ok: true, ...result }
+          : {
+              id: result.id,
+              status: result.status,
+              ...(path === '/api/update' &&
+                result.status === 'awaiting' && { delivery: delivery ?? 'skipped' }),
+            },
+      );
     } catch (error) {
       const known = error instanceof Refusal;
       const collision = error?.name === 'TransactionCanceledException';

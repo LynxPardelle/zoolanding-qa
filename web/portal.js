@@ -10,6 +10,7 @@ const email = byId('email');
 const code = byId('code');
 const notice = byId('notice');
 const alert = byId('alert');
+const reviewChanged = 'Esta revisión cambió o ya terminó. Consulta la versión actual en Mis proyectos.';
 let channel;
 try {
   channel = new BroadcastChannel('qa-portal-session');
@@ -31,7 +32,7 @@ const statuses = {
   done: 'Finalizado',
 };
 let session, detail, selected, challenge, expiry, pending;
-let map;
+let map, pendingReview;
 let refreshRequested = false;
 let view = 'projects';
 let inbox = inboxState();
@@ -144,7 +145,7 @@ async function run(action) {
 function reset(message = '') {
   closeMap();
   pending?.abort();
-  pending = session = detail = selected = challenge = undefined;
+  pending = session = detail = selected = challenge = pendingReview = undefined;
   refreshRequested = false;
   view = 'projects';
   inbox = inboxState();
@@ -182,12 +183,17 @@ function canNavigate() {
 }
 
 // The private portal can only open an owned ticket already visible to this session.
-// Consume the public aliases once. Never carry them into a new login or a different account.
+// Only revision-bound review links can survive the first sign-in, in this tab's memory.
 function takeTicket() {
   if (!location.hash) return;
+  const review =
+    !location.search &&
+    /^#review=([a-z][a-z0-9-]{0,49})\/(QA-(?!000)\d{3})\/([1-9]\d{0,15})$/.exec(location.hash);
   const match =
     !location.search && /^#project=([a-z][a-z0-9-]{0,49})&ticket=(QA-(?!000)\d{3})$/.exec(location.hash);
   history.replaceState(null, '', location.pathname);
+  if (review && Number.isSafeInteger(Number(review[3])))
+    return { project: review[1], ticket: review[2], revision: Number(review[3]) };
   if (match) return { project: match[1], ticket: match[2] };
 }
 
@@ -209,12 +215,17 @@ async function home(target) {
   expiresAt(Math.min(session.expires, ...session.projects.map((p) => p.expires)));
   overview();
   workspace.querySelector('h1').focus();
-  if (
-    target &&
-    session.projects.some((p) => p.id === target.project && p.tickets.some((t) => t.id === target.ticket))
-  ) {
-    await project(target.project, target.ticket);
-  }
+  if (!target) return;
+  const summary = session.projects
+    .find((p) => p.id === target.project)
+    ?.tickets.find((t) => t.id === target.ticket);
+  if (summary) {
+    if (target.revision && (summary.status !== 'awaiting' || summary.revision !== target.revision)) {
+      notice.textContent = reviewChanged;
+      return;
+    }
+    await project(target.project, target.ticket, !!target.revision, target.revision);
+  } else if (target.revision) notice.textContent = 'No encontramos esa revisión en tus proyectos actuales.';
 }
 
 function start() {
@@ -225,8 +236,10 @@ function start() {
     try {
       await home(target);
     } catch (e) {
-      if ([401, 403].includes(e.status)) reset();
-      else throw e;
+      if (![401, 403].includes(e.status)) throw e;
+      const review = e.status === 401 && !session && target?.revision ? target : undefined;
+      reset();
+      pendingReview = review;
     }
   });
 }
@@ -246,7 +259,7 @@ byId('request').onsubmit = (event) => {
 byId('change').onclick = () => {
   if (pending) return;
   code.value = alert.textContent = '';
-  challenge = undefined;
+  challenge = pendingReview = undefined;
   byId('request').hidden = false;
   byId('verify').hidden = true;
   email.focus();
@@ -268,7 +281,9 @@ byId('verify').onsubmit = (event) => {
     email.value = code.value = '';
     login.hidden = true;
     channel?.postMessage('change');
-    await home();
+    const target = pendingReview;
+    pendingReview = undefined;
+    await home(target);
   });
 };
 
@@ -312,6 +327,7 @@ if (channel)
     }
   };
 window.addEventListener('hashchange', () => {
+  pendingReview = undefined;
   const target = takeTicket();
   if (session && target && !workspace.querySelector('dialog[open]') && canNavigate()) run(() => home(target));
 });
@@ -532,7 +548,7 @@ function choice(id, title, options, current, change) {
   return label;
 }
 
-async function project(id, ticket, openMap = false) {
+async function project(id, ticket, openMap = false, reviewRevision) {
   const data = await api('-state?project=' + encodeURIComponent(id));
   if (data.csrf !== session.csrf) return home();
   const access = session.projects.find((p) => p.id === id);
@@ -547,13 +563,19 @@ async function project(id, ticket, openMap = false) {
     editing.focus();
     return;
   }
+  const requested = data.tickets.find((t) => t.id === ticket);
+  if (reviewRevision && (requested?.status !== 'awaiting' || requested.revision !== reviewRevision)) {
+    notice.textContent = reviewChanged;
+    return;
+  }
   detail = data;
   const reports = detail.tickets;
   const missing = ticket && !reports.some((t) => t.id === ticket);
   selected = missing ? undefined : (ticket ?? reports.at(-1)?.id);
   if (openMap || map) {
     const pages = mapPages(detail, access, landingUrl);
-    if (!missing && pages.length && (!map || map.project === id)) {
+    const mapped = !reviewRevision || pages.some((p) => p.id === requested.page);
+    if (!missing && mapped && pages.length && (!map || map.project === id)) {
       map ??= mountMap(workspace, id, {
         el,
         button,
@@ -636,7 +658,7 @@ function showProject() {
     );
   }
   workspace.replaceChildren(toolbar, heading, el('p', access.domain, 'fine'), selectors);
-  if (detail.reminders) {
+  if (detail.instantAlerts || detail.reminders) {
     const root = el('div');
     root.id = 'reminder-settings';
     const owner = detail;
@@ -646,7 +668,7 @@ function showProject() {
         if (root.isConnected && detail === owner) mountReminders(root, owner, api, run);
       })
       .catch(() => {
-        root.textContent = 'No pudimos cargar las preferencias de recordatorios. Pulsa Actualizar.';
+        root.textContent = 'No pudimos cargar las preferencias de correo. Pulsa Actualizar.';
       });
   }
   const ticket = tickets.find((t) => t.id === selected);

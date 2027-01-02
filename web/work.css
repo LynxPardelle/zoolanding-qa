@@ -888,6 +888,21 @@
 .work-assistant [role='status']:not(:empty) {
   margin-top: 8px;
 }
+.work-prepare {
+  margin-top: 12px;
+  font-size: 15px;
+  padding: 10px;
+}
+.work-brief {
+  background: #eff6f4;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  padding: 14px;
+  font-size: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 .work-destination,
 .work-recovery,
 .work-issue-preview {

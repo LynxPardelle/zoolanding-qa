@@ -40,6 +40,7 @@ function fixture(
   send,
   notify,
   githubFetch = async () => assert.fail('Unexpected GitHub call'),
+  readPage = async () => assert.fail('Unexpected TEST request'),
 ) {
   const rows = new Map();
   const counters = new Map();
@@ -219,7 +220,7 @@ function fixture(
   grant('ops', 'operator');
   grant('one', 'reporter', 'example');
   grant('ops', 'operator', 'example');
-  const api = createService({ store, auth, origin, stage, send, notify, githubFetch });
+  const api = createService({ store, auth, origin, stage, send, notify, githubFetch, readPage });
 
   async function call(name, user, input = {}, options = {}) {
     const { code = 200, headers, ...rest } = options;
@@ -682,8 +683,8 @@ const landing = {
 const create = { action: 'create', alias: 'Cliente-01', days: 7, version: 0 };
 const config = (site) => ({ config: JSON.stringify(site) });
 
-async function administration(send, notify, githubFetch) {
-  const f = fixture('testing', send, notify, githubFetch);
+async function administration(send, notify, githubFetch, readPage) {
+  const f = fixture('testing', send, notify, githubFetch, readPage);
   await f.store.put({ ...REGISTRY, landingOrigin, projects: [landing], version: 1 });
   const managerGrant = f.grant('admin', 'operator');
   managerGrant.manageLandings = true;
@@ -1022,13 +1023,18 @@ test('pausing a landing blocks use, session replacement deletes previous login, 
   await call('state', invited, {}, { code: 403 });
 });
 
-async function followup(send = async () => {}) {
+async function followup(send = async () => {}, readPage) {
   const sent = [];
-  const f = await administration(send, async (input) => {
-    if (f.fail) throw Error();
-    noticeMessage('https://qa-test.example.test', input);
-    sent.push(input);
-  });
+  const f = await administration(
+    send,
+    async (input) => {
+      if (f.fail) throw Error();
+      noticeMessage('https://qa-test.example.test', input);
+      sent.push(input);
+    },
+    undefined,
+    readPage,
+  );
   const { store, login, call, manager } = f;
   const reporter = await login('one');
   const edit = (user, action, input = {}, code = 200) => call('alerts', user, { action, ...input }, { code });
@@ -1172,6 +1178,75 @@ async function propose(call, operator, id) {
   await call('update', operator, { ...internal, id, revision: 2, status: 'verify' });
   await call('update', operator, { ...internal, id, revision: 3, status: 'awaiting', summary: proposal });
 }
+
+test('only a fresh human TEST check can request one review of this published route', async () => {
+  let release = 'demo-a';
+  const f = await followup(undefined, async ({ domain, path }) => {
+    assert.equal(domain, landing.domain);
+    assert.equal(path, '/');
+    return { version: release, rendered: true };
+  });
+  const { manager, reporter, store, post, call, list, sent, events, activate, login } = f;
+  await enableRounds(store);
+  await store.put({
+    ...(await store.get(REGISTRY)),
+    landingOrigin: 'https://test.example.test',
+    runtimeBase: 'demo',
+  });
+  await activate(reporter);
+  const { id } = await post(reporter);
+  await call('update', manager, { ...internal, id, status: 'doing', revision: 1 });
+  await call('update', manager, { ...internal, id, status: 'verify', revision: 2 });
+  const key = { id, revision: 3, workVersion: 0 };
+  assert.equal((await list(manager))[0].testingCheck, true);
+  assert.equal((await list(reporter))[0].testingCheck, undefined);
+  const previous = sent.length;
+  const request = { ...key, ...internal, status: 'awaiting', summary: proposal };
+  await call('testing-check', reporter, key, { code: 403 });
+  await call('testing-check', manager, { ...key, path: '/' }, { code: 400 });
+  await call('testing-check', manager, { ...key, workVersion: 1 }, { code: 409 });
+  await call('testing-check', manager, { ...key, revision: 2 }, { code: 409 });
+  await call('update', manager, request, { code: 409 });
+  const check = await call('testing-check', manager, key);
+  assert.deepEqual(Object.keys(check).sort(), ['checkedAt', 'kind', 'stamp']);
+  assert.equal(check.kind, 'published');
+  const proof = { ...request, testingStamp: check.stamp, reviewed: 'yes' };
+  await call('update', manager, { ...proof, reviewed: 'no' }, { code: 409 });
+  await call('update', await login('admin'), proof, { code: 409 });
+  release = 'demo-b';
+  await call('update', manager, proof, { code: 409 });
+  assert.equal(sent.length, previous);
+  const retry = { ...proof, testingStamp: (await call('testing-check', manager, key)).stamp };
+  assert.equal((await call('update', manager, retry)).delivery, 'sent');
+  await call('update', manager, retry, { code: 409 });
+  assert.equal(sent.length, previous + 1);
+  assert.equal(sent.at(-1).status, 'awaiting');
+  assert.equal(events.at(-1).testingKind, 'published');
+  assert.ok(!JSON.stringify([events, await list(reporter)]).includes(retry.testingStamp));
+  await call('decision', reporter, { id, decision: 'approve', revision: 4 });
+  assert.equal((await list(manager))[0].status, 'done');
+});
+
+test('review delivery distinguishes opt-out and an ambiguous mail result after the commit', async () => {
+  for (const verified of [false, true]) {
+    const f = await followup();
+    await enableRounds(f.store);
+    if (verified) await f.activate(f.reporter);
+    const { id } = await f.post(f.reporter);
+    await f.call('update', f.manager, { ...internal, id, status: 'doing', revision: 1 });
+    await f.call('update', f.manager, { ...internal, id, status: 'verify', revision: 2 });
+    f.fail = true;
+    const result = await f.call('update', f.manager, {
+      ...internal,
+      id,
+      status: 'awaiting',
+      revision: 3,
+      summary: proposal,
+    });
+    assert.equal(result.delivery, verified ? 'unconfirmed' : 'skipped');
+    assert.equal((await f.list(f.reporter))[0].status, 'awaiting');
+  }
+});
 
 test('rounds are opt-in for testing, preserve legacy and imported reports, and protect ungrouped reviews', async () => {
   const { manager, reporter, call, list, post, store } = await followup();
@@ -2138,6 +2213,61 @@ test('portal intake honors the current round and fences loss of access through t
   await call('clients', manager, { action: 'revoke', id: access.id, version: 4 });
   await submitPortal(call, fresh, next, undefined, 403);
   assert.equal((await list(manager)).length, 1);
+});
+
+test('portal instant alerts are opt-in, scoped to the verified mailbox and independent of reminders', async () => {
+  const { manager, call, client, post, link, unlink, enter, email, sent, state } = await portalFixture();
+  const access = await call('clients', manager, create);
+  const reporter = await client(access);
+  const { id } = await post(reporter);
+  await link(manager, access.id, 1);
+  const portal = await enter();
+  const change = (fields, code = 200, user = portal) => call('portal-alerts', user, fields, { code });
+  const enable = { action: 'enable', email };
+  const before = sent.length;
+  const initial = await state(portal);
+  assert.deepEqual(initial.instantAlerts, { active: false });
+  assert.equal(initial.reminders, undefined);
+  await change({ ...enable, email: 'elsewhere@example.test' }, 400);
+  await change(enable, 401, manager);
+  await change(enable, 403, { ...portal, csrf: manager.csrf });
+  await change({ ...enable, project: 'missing' }, 403);
+  assert.deepEqual(await change(enable), { active: true });
+  assert.deepEqual((await state(portal)).instantAlerts, { active: true });
+  assert.equal(sent.length, before);
+  await call('update', manager, { ...internal, id, revision: 1, status: 'doing' });
+  assert.ok(sent.at(-1).portalAlert);
+  assert.equal(sent.at(-1).reviewRevision, undefined);
+  await change({ action: 'disable' });
+  await call('update', manager, { ...internal, id, revision: 2, status: 'verify' });
+  assert.equal(sent.length, before + 1);
+  await change(enable);
+  const proposalResult = await call('update', manager, {
+    ...internal,
+    id,
+    status: 'awaiting',
+    summary: proposal,
+    revision: 3,
+  });
+  assert.equal(proposalResult.delivery, 'sent');
+  assert.equal(sent.length, before + 2);
+  const notice = sent.at(-1);
+  assert.equal(notice.email, email);
+  assert.equal(notice.reviewRevision, 4);
+  const body = noticeMessage('https://qa-test.example.test', notice).Content.Simple.Body;
+  assert.ok(body.Html.Data.includes('/portal#review=' + project + '/' + id + '/4'));
+  assert.ok(!JSON.stringify(body).includes(proposal));
+  await unlink(manager, access.id, 2);
+  assert.equal((await call('state', reporter)).alerts.active, false);
+  await call('update', manager, { ...internal, id, revision: 4, status: 'doing' });
+  assert.equal(sent.length, before + 2);
+  await link(manager, access.id, 3);
+  const second = await enter();
+  assert.deepEqual((await state(second)).instantAlerts, { active: false });
+  assert.ok(!JSON.stringify(await state(second)).includes(email));
+  const count = sent.length;
+  await call('update', manager, { ...internal, id, revision: 5, status: 'verify' });
+  assert.equal(sent.length, count);
 });
 
 test('portal reminder consent is project-bound and withdrawn on unlink, including in-flight dispatch', async () => {

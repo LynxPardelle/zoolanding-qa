@@ -36,6 +36,14 @@ The response includes the QA status and revision, priority, due date, technical 
 
 The tool reads a single project's stored metadata. It does not poll GitHub, mark a notification as read or change a task. A merged PR alone does not prove deployment. A null `deployment` means QA has no recorded deployment for this task. When available, `environment`, `state` and `checkedAt` describe what GitHub reported. Check the actual site separately and leave acceptance to the client.
 
+## Prepare an implementation task
+
+1. In [Mi trabajo](work.md), open an active new, in-progress or verification task. Save pending edits first. Expand **Instrucciones para IA** and choose **Preparar implementación**. Resolve an uncertain Issue publication before preparing the task.
+2. Choose the repository for this change. Names are visible only to the operator. The draft refers to each configured repository by its one-based position, including the Issue and PR when available. If references belong to different repositories, confirm the intended working copy separately with the developer.
+3. Write a shareable objective and acceptance criteria in your own words. You can add reproduction steps, repository-relative paths and tests. Never paste the private report, names, contact details, credentials, logs, internal notes or screenshots. Local checks can reject common unsafe patterns but cannot identify every sensitive detail.
+4. Choose **Vista previa**, review the exact instructions and check consent. **Editar texto** clears consent. **Copiar tarea** copies the reviewed text to the clipboard or selects it for manual copying. Paste it only into an authorized coding assistant with access to the intended workspace. Closing the editor discards the local draft. It never submits this text to QA, GitHub or a model.
+5. The instructions ask the assistant to read `qa_get_work_context` for the project and folio and check the revision and links before making local edits. Stop and review in QA if the context is stale, unavailable or inconsistent. The prompt requests tests and a summary of local changes. It grants no repository access, release permissions or permission to send messages.
+
 ## Operations
 
 The testing handler exposes protected-resource metadata at `/.well-known/oauth-protected-resource/team-tools` and root, issuer metadata at `/.well-known/oauth-authorization-server`, and DCR, consent and exchange under `/oauth`. Only pre-approved redirect forms are registered and the exact URI must match. It uses S256 PKCE, one-use codes (up to two minutes), opaque access tokens (up to thirty minutes) and rotating refresh tokens for offline grants (up to seven days). Membership and the current per-assistant authorization remain authoritative. Logging out ends a browser session. Disconnect the assistant to end an offline authorization immediately.

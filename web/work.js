@@ -119,31 +119,31 @@ function deploymentBadge(observation) {
   return badge;
 }
 
-// Copy only the validated project and folio. The assistant still needs its own manager grant.
-function assistantPrompt(project, id) {
+async function copyPrompt(preview, status) {
+  try {
+    await navigator.clipboard.writeText(preview.textContent);
+    status.textContent = 'Instrucciones copiadas. Pégalas en tu asistente autorizado.';
+    return true;
+  } catch {
+    if (!preview.isConnected) return false;
+    window.getSelection()?.selectAllChildren(preview);
+    status.textContent = 'Copia manualmente el texto de la vista previa.';
+    return false;
+  }
+}
+
+// Only the implementation draft accepts operator-authored text. Keep the status prompt minimal.
+function assistantPrompt(project, id, prepare) {
   const details = el('details', null, 'work-assistant');
+  const query = 'Consulta qa_get_work_context con ' + JSON.stringify({ project, id });
   const prompt =
-    'Consulta qa_get_work_context con ' +
-    JSON.stringify({ project, id }) +
+    query +
     '. Resume el avance técnico, el despliegue informado por GitHub y el estado de QA por separado. ' +
     'Si faltan datos, indícalo. Sugiere el siguiente paso sin modificar nada.';
   const preview = el('p', prompt, 'work-prompt');
   const status = el('p', null, 'op-muted');
   status.setAttribute('role', 'status');
-  const copy = button(
-    'Copiar instrucciones',
-    async () => {
-      try {
-        await navigator.clipboard.writeText(prompt);
-        status.textContent = 'Instrucciones copiadas. Pégalas en tu asistente autorizado.';
-      } catch {
-        if (!preview.isConnected) return;
-        window.getSelection()?.selectAllChildren(preview);
-        status.textContent = 'Copia manualmente el texto de la vista previa.';
-      }
-    },
-    'secondary',
-  );
+  const copy = button('Copiar instrucciones', () => copyPrompt(preview, status), 'secondary');
   details.append(
     el('summary', 'Instrucciones para IA'),
     el(
@@ -155,7 +155,196 @@ function assistantPrompt(project, id) {
     group('work-draft', copy, link('Conectar asistentes ↗', '/assistants', 'work-gh-link', true)),
     status,
   );
+  if (prepare) details.append(button('Preparar implementación', () => prepare(query), 'work-prepare'));
   return details;
+}
+
+function safeBriefText(value) {
+  return !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}@<>{}\x60\\]|:\/\/|(?:^|[\s(])(?:\.\.?|~)?\/|www\.|\b[\w-]+\.[a-z]{2,}\b|(?:\d[ .()+-]*){8}|[a-z0-9_-]{32,}|(?:gh[pousr]_|github_pat_|AKIA|ASIA|eyJ)[\w-]+|-----BEGIN|\b(?:bearer|password|contraseña|secret|token|api[ _-]?key|clave)\s*[:= ]/iu.test(
+    value.normalize('NFKC').replaceAll('\n', ' '),
+  );
+}
+
+function safeBriefPath(path) {
+  return (
+    path.length <= 160 &&
+    path.split('/').every((part) => /^[a-z0-9_][a-z0-9_.-]{0,63}$/i.test(part)) &&
+    !/(?:^|[\/._-])(?:env|private|secrets?|credentials?|password|token|key|pem|pfx|p12|id_rsa|id_ed25519|kubeconfig)(?:$|[\/._-])|^www\.|\.(?:com|org|net|io|mx)(?:$|\/)|[a-z0-9_-]{32,}|(?:gh[pousr]_|github_pat_|AKIA|ASIA|eyJ)[\w-]+/i.test(
+      path,
+    )
+  );
+}
+
+// Separate sheet and form so typed drafts never enter the assignment, ticket or Issue payload.
+function implementationDraft(panel, p, t, query) {
+  const { dialog, heading, form, body, message, error, save, cancel, reset, open } = sheet(
+    panel,
+    'Preparar implementación',
+    p.id + ' · ' + t.id + ' · Revisión ' + t.revision,
+    'Vista previa',
+  );
+  const reference = (label, url, kind) => {
+    const match = address(url, kind, p.repos);
+    if (!match) return;
+    const slot = p.repos.findIndex((r) => r.toLowerCase() === match[1].toLowerCase()) + 1;
+    return { slot, text: label + ' #' + match[3] + ' en repositorio ' + slot };
+  };
+  const issue = reference('Issue', t.issue, 'issues');
+  const pr = reference('PR', t.pr, 'pull');
+  const refs = [issue, pr]
+    .filter(Boolean)
+    .map((r) => r.text)
+    .join(' · ');
+  const target = select(
+    'destination',
+    p.repos.map((r, i) => [String(i + 1), i + 1 + ' · ' + r]),
+    String(pr?.slot ?? issue?.slot ?? 1),
+  );
+  const controls = group(
+    'work-fields',
+    el(
+      'p',
+      'Escribe solo lo que se puede compartir. Omite nombres, datos de clientes, enlaces y credenciales. El borrador se descarta al cerrar.',
+      'op-muted',
+    ),
+  );
+  if (p.repos.length) controls.append(field('Repositorio de trabajo · solo se copia el número', target));
+  if (refs) controls.append(el('p', refs, 'op-muted'));
+  const area = (name, label, placeholder, maxLength, rows = 2) => {
+    const box = Object.assign(el('textarea'), {
+      name,
+      placeholder,
+      maxLength,
+      rows,
+      autocomplete: 'off',
+      spellcheck: false,
+    });
+    controls.append(field(label, box));
+    return box;
+  };
+  const goal = area('goal', 'Objetivo del cambio', 'Ej. Aumentar el área táctil del botón en móvil.', 360);
+  const criteria = area(
+    'criteria',
+    'Criterios de aceptación',
+    'Un criterio por línea. Ej. El botón mide al menos 44 px de alto.',
+    750,
+    3,
+  );
+  const steps = area(
+    'steps',
+    'Pasos para reproducir · opcional',
+    'Ej. Abrir el menú desde un teléfono.',
+    500,
+  );
+  const files = area(
+    'files',
+    'Archivos a investigar · opcional',
+    'Una ruta relativa por línea. Ej. src/menu.ts',
+    480,
+  );
+  const tests = area(
+    'tests',
+    'Pruebas adicionales · opcional',
+    'Ej. Probar con teclado y pantalla táctil.',
+    500,
+  );
+  const preview = el('p', null, 'work-brief');
+  const consent = input('confirmBrief', 'checkbox');
+  const check = field('Revisé el texto y puedo compartirlo con mi asistente.', consent);
+  check.className = 'work-consent';
+  const result = el('p', null, 'op-muted');
+  result.setAttribute('role', 'status');
+  const review = group(
+    'work-fields',
+    el('p', 'Comprueba que la tarea y el repositorio siguen vigentes antes de copiar.', 'op-muted'),
+    preview,
+    check,
+    result,
+  );
+  review.hidden = true;
+  body.append(controls, review);
+  const dismiss = cancel.onclick;
+  controls.oninput = () => {
+    message.textContent = '';
+  };
+  const show = (ready) => {
+    if (!ready) preview.textContent = '';
+    message.textContent = result.textContent = '';
+    controls.hidden = ready;
+    review.hidden = !ready;
+    consent.checked = false;
+    save.disabled = ready;
+    save.textContent = ready ? 'Copiar tarea' : 'Vista previa';
+    cancel.textContent = ready ? 'Editar texto' : 'Cancelar';
+    cancel.onclick = ready ? () => show(false) : dismiss;
+    heading.textContent = ready ? 'Revisar implementación' : 'Preparar implementación';
+    heading.tabIndex = -1;
+    heading.focus();
+    dialog.scrollTop = 0;
+  };
+  consent.onchange = () => {
+    save.disabled = !consent.checked;
+  };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (!review.hidden) {
+      if (!consent.checked || save.disabled) return;
+      save.disabled = true;
+      cancel.disabled = true;
+      consent.disabled = true;
+      const copied = await copyPrompt(preview, result);
+      consent.disabled = false;
+      if (copied) reset();
+      cancel.disabled = false;
+      save.disabled = !consent.checked;
+      return;
+    }
+    const text = (box) => box.value.normalize('NFC').trim();
+    if (!text(goal) || !text(criteria)) return error('Completa el objetivo y los criterios de aceptación.');
+    if ([goal, criteria, steps, tests].some((box) => !safeBriefText(text(box))))
+      return error(
+        'Usa texto simple sin enlaces, datos personales, credenciales ni rutas. Escribe los archivos en su campo.',
+      );
+    const paths = text(files)
+      .split('\n')
+      .map((path) => path.trim())
+      .filter(Boolean);
+    if (!paths.every(safeBriefPath))
+      return error('Usa rutas relativas del repositorio sin espacios ni archivos privados.');
+    const section = (label, value) =>
+      value &&
+      label +
+        '\n' +
+        value
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((s) => '• ' + s)
+          .join('\n');
+    preview.textContent = [
+      query +
+        '. Verifica la revisión ' +
+        t.revision +
+        ', el proyecto activo y las referencias antes de editar. Si falta acceso, la tarea cambió o está en aprobación o cerrada, detente y consulta al equipo.',
+      p.repos.length
+        ? 'Trabaja solo en el repositorio ' +
+          target.value +
+          ' del proyecto. Confirma el destino con el equipo antes de editar.'
+        : 'Pide al equipo el repositorio autorizado antes de editar.',
+      refs,
+      section('Objetivo', text(goal)),
+      section('Pasos para reproducir', text(steps)),
+      section('Archivos a investigar', paths.join('\n')),
+      section('Criterios de aceptación', text(criteria)),
+      section('Pruebas adicionales', text(tests)),
+      'Lee las instrucciones del repositorio. Reproduce el problema, implementa el cambio y ejecuta las pruebas aplicables. Si afecta la interfaz, comprueba escritorio y móvil. Informa qué archivos cambiaste, resultados y límites.',
+      'Conserva los cambios locales existentes. No publiques, envíes mensajes, despliegues ni modifiques QA o GitHub.',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    show(true);
+  };
+  open();
 }
 
 function sheet(panel, title, subtitle, submitLabel) {
@@ -613,8 +802,28 @@ function editTicket(panel, p, t, me, aliases, save, sync, people, issues) {
   );
   const assignee = input('assignee', 'text', t.assignee, 'Sin asignar');
   if (t.context) body.append(el('p', t.context, 'work-context'));
-  if (/^[a-z][a-z0-9-]{0,49}$/.test(p.id) && /^QA-\d{3}$/.test(t.id))
-    body.append(assistantPrompt(p.id, t.id));
+  if (/^[a-z][a-z0-9-]{0,49}$/.test(p.id) && /^QA-\d{3}$/.test(t.id)) {
+    const canPrepare =
+      p.enabled &&
+      !t.issuePending &&
+      ['new', 'doing', 'verify'].includes(t.status) &&
+      Number.isSafeInteger(t.revision) &&
+      t.revision > 0 &&
+      p.repos.every(validRepo);
+    body.append(
+      assistantPrompt(
+        p.id,
+        t.id,
+        canPrepare &&
+          ((query) => {
+            if (dirty()) return error('Guarda los cambios antes de preparar una implementación.');
+            dialog.close();
+            dialog.remove();
+            implementationDraft(panel, p, t, query);
+          }),
+      ),
+    );
+  }
   const options = el('datalist');
   options.id = 'work-aliases';
   for (const alias of new Set([me, ...aliases])) {

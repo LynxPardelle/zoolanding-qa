@@ -85,7 +85,21 @@ const statusLabels = {
 };
 export function noticeMessage(
   origin,
-  { email, kind, code, scope, domain, project, id, status, questions, approvals, finalDay },
+  {
+    email,
+    kind,
+    code,
+    scope,
+    domain,
+    project,
+    id,
+    status,
+    questions,
+    approvals,
+    finalDay,
+    reviewRevision,
+    portalAlert,
+  },
 ) {
   const portal = new URL(origin);
   const signIn = kind === 'portal';
@@ -105,6 +119,17 @@ export function noticeMessage(
     verification = kind === 'verify' || assignmentProof;
   const invite = kind === 'portal-invite',
     reminder = kind === 'portal-reminder';
+  const review = reviewRevision !== undefined;
+  if (review)
+    ensure(
+      scope === 'client' &&
+        kind === 'status' &&
+        status === 'awaiting' &&
+        /^[a-z][a-z0-9-]{0,49}$/.test(project) &&
+        id !== 'QA-000' &&
+        Number.isSafeInteger(reviewRevision) &&
+        reviewRevision > 0,
+    );
   let heading, body, link;
   if (assignmentProof) {
     ensure(typeof code === 'string' && /^\d{8}$/.test(code));
@@ -201,6 +226,13 @@ export function noticeMessage(
       statusLabels[status] +
       '. Entra al portal para consultar el reporte y la conversación. Si tu sesión terminó, usa tu acceso habitual.';
     link = origin + (team ? '/board' : '/report') + '?project=' + project + '#ticket=' + id;
+    if (portalAlert && !team) link = origin + '/portal#project=' + project + '&ticket=' + id;
+    if (review) {
+      body =
+        domain +
+        ' · Tu cambio está listo para revisar. Si el portal te pide iniciar sesión, usa este correo. Revisa el cambio en la página o en el reporte y elige «Aprobar cambio» o «Pedir ajustes».';
+      link = origin + '/portal#review=' + project + '/' + id + '/' + reviewRevision;
+    }
   }
   const footer = assignment
     ? 'Para desactivar estos avisos, abre Mi trabajo y elige «Avisos por correo».'
@@ -212,7 +244,9 @@ export function noticeMessage(
           ? 'ZooBeriah QA · Acceso al portal de clientes'
           : verification
             ? 'ZooBeriah QA · Verificación de correo'
-            : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
+            : portalAlert
+              ? 'En Mis proyectos, abre Ver reportes para desactivar los avisos inmediatos por correo.'
+              : 'Puedes desactivar estos mensajes en Avisos por correo dentro del proyecto.';
   const html =
     '<html lang="es"><body style="background:#f3f6f3;color:#132e32;padding:20px;font:16px/1.55 Arial,sans-serif"><div style="background:white;padding:24px;border-radius:14px;max-width:510px;margin:auto"><strong style="color:#00645a">ZooBeriah · QA</strong><h1 style="font-size:24px;line-height:1.2">' +
     heading +
@@ -223,7 +257,13 @@ export function noticeMessage(
       ? '<p><a style="background:#00645a;color:white;padding:12px 20px;border-radius:8px;display:inline-block;text-decoration:none" href="' +
         link +
         '">' +
-        (assignment ? 'Abrir Mi trabajo' : invite || reminder ? 'Abrir el portal' : 'Ver reporte') +
+        (review
+          ? 'Revisar cambio'
+          : assignment
+            ? 'Abrir Mi trabajo'
+            : invite || reminder
+              ? 'Abrir el portal'
+              : 'Ver reporte') +
         '</a></p>'
       : '') +
     '<p style="font-size:14px;color:#4b6564">' +

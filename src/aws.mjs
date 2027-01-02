@@ -20,6 +20,7 @@ import { REGISTRY, rootPk } from './landings.mjs';
 import { guardMembership } from './administrator.mjs';
 import { latestKey, openings } from './invitation.mjs';
 import { keys as alertKeys } from './alerts.mjs';
+import { addressKey } from './portal-auth.mjs';
 import { sender, notifier } from './mail.mjs';
 const seconds = () => Math.floor(Date.now() / 1000);
 export function aws(config) {
@@ -703,8 +704,35 @@ export function preferencesTransaction(
       },
     });
   }
+  const instant =
+    !!session.portal &&
+    boardVersion === undefined &&
+    ['portal-alerts-on', 'portal-alerts-off'].includes(event.action);
+  if (instant) {
+    const [active, challenge] = alertKeys(pk, owner);
+    const [subscription, cancel] = changes;
+    ensure(
+      changes.length === 2 &&
+        subscription.key.sk === active.sk &&
+        cancel.key.sk === challenge.sk &&
+        !cancel.item &&
+        session.portal.binding &&
+        !session.connector,
+    );
+    const row = subscription.item;
+    ensure(
+      event.action === 'portal-alerts-on'
+        ? row &&
+            row.binding === session.portal.binding &&
+            addressKey(row.email).pk === session.portal.address &&
+            row.ttl <= session.portal.ttl
+        : !row && subscription.prior,
+    );
+  }
   const allowed = session.portal
-    ? [(boardVersion === undefined ? 'REMINDER#' : 'INBOX#') + session.portal.binding]
+    ? instant
+      ? alertKeys(pk, owner).map((x) => x.sk)
+      : [(boardVersion === undefined ? 'REMINDER#' : 'INBOX#') + session.portal.binding]
     : boardVersion !== undefined && session.manager
       ? [
           (event.action === 'work-ack' && !session.connector ? 'ASSIGNED#' : 'TEAMREAD#') +

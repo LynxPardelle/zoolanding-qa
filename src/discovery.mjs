@@ -26,9 +26,7 @@ function endpoint(landingOrigin, runtimeBase) {
   return new URL(runtimeBase + '/runtime-bundle');
 }
 
-async function bundle(base, domain, path, request, signal) {
-  const url = new URL(base);
-  url.search = new URLSearchParams({ domain, path, environment: 'test' });
+async function getPublicText(url, request, signal, type) {
   const response = await request(url, {
     method: 'GET',
     credentials: 'omit',
@@ -41,7 +39,7 @@ async function bundle(base, domain, path, request, signal) {
     response.status !== 200 ||
     response.redirected ||
     (response.url && response.url !== url.href) ||
-    !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')) ||
+    !type.test(response.headers.get('content-type')) ||
     Number(response.headers.get('content-length')) > maxBytes
   ) {
     await response.body?.cancel();
@@ -54,7 +52,17 @@ async function bundle(base, domain, path, request, signal) {
     ensure(bytes <= maxBytes, unavailable, 502);
     chunks.push(chunk);
   }
-  const data = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'));
+  return Buffer.concat(chunks, bytes).toString('utf8');
+}
+
+async function bundle(base, domain, path, request, signal) {
+  const url = new URL(base);
+  url.search = new URLSearchParams({ domain, path, environment: 'test' });
+  const data = JSON.parse(await getPublicText(url, request, signal, /^application\/json(?:;|$)/i));
+  return verifyBundle(data, domain, path);
+}
+
+function verifyBundle(data, domain, path) {
   const meta = data?.metadata;
   ensure(
     data?.ok === true &&
@@ -183,10 +191,9 @@ function controls(data) {
     });
 }
 
-export async function discover({ landingOrigin, runtimeBase, domain, path }, request = fetch) {
+async function publicPage({ landingOrigin, runtimeBase, domain, path }, request, signal, readHtml) {
   ensure(domainName(domain) && (path === undefined || safePath(path)), 'Revisa el dominio y la ruta.');
   const base = endpoint(landingOrigin, runtimeBase);
-  const signal = AbortSignal.timeout(7000);
   try {
     const home = await bundle(base, domain, '/', request, signal);
     const pages = routes(home.siteConfig);
@@ -196,15 +203,63 @@ export async function discover({ landingOrigin, runtimeBase, domain, path }, req
     }
     // Never probe customer-selected paths absent from the public home catalog.
     ensure(pages.has(path), missing, 404);
-    const page = path === '/' ? home : await bundle(base, domain, path, request, signal);
+    const [page, html] = await Promise.all([
+      path === '/' ? home : bundle(base, domain, path, request, signal),
+      readHtml?.(),
+    ]);
     ensure(
       page.pageId === pages.get(path) && routes(page.siteConfig).get(path) === page.pageId,
       missing,
       404,
     );
-    return { controls: controls(page) };
+    return readHtml ? { page, html } : page;
   } catch (error) {
     if (error instanceof Refusal) throw error;
     throw new Refusal(502, unavailable);
   }
+}
+
+export async function discover(options, request = fetch) {
+  const page = await publicPage(options, request, AbortSignal.timeout(7000));
+  return options.path === undefined ? page : { controls: controls(page) };
+}
+
+// Fetch only the canonical published route. Never forward a ticket, credentials,
+// a reviewer marker or an arbitrary host to the landing.
+export async function testingPage(options, request = fetch) {
+  const { landingOrigin, domain, path } = options;
+  ensure(safePath(path), missing, 404);
+  const signal = AbortSignal.timeout(7800);
+  const { page, html: text } = await publicPage(options, request, signal, () => {
+    const url = new URL(path, landingOrigin);
+    ensure(url.origin === landingOrigin && url.pathname === path, unavailable, 502);
+    url.search = new URLSearchParams({ draftDomain: domain });
+    return getPublicText(url, request, signal, /^text\/html(?:;|$)/i);
+  });
+  ensure(
+    typeof page.versionId === 'string' && page.versionId.length > 0 && page.versionId.length <= 180,
+    unavailable,
+    502,
+  );
+  ensure(/<html[\s>]/i.test(text), unavailable, 502);
+  const state = /<script\s+id="ng-state"\s+type="application\/json"\s*>([\s\S]*?)<\/script>/i.exec(text);
+  // A client-rendered shell has no transferable version. Report that limitation.
+  if (!state) return { version: page.versionId, rendered: false };
+  let data;
+  try {
+    data = JSON.parse(state[1]);
+  } catch {
+    throw new Refusal(502, unavailable);
+  }
+  ensure(data && typeof data === 'object' && !Array.isArray(data), unavailable, 502);
+  const bundles = Object.entries(data).filter(([name]) => name.startsWith('zlp-runtime-bundle:'));
+  for (const [, data] of bundles) {
+    verifyBundle(data, domain, path);
+    ensure(
+      data.pageId === page.pageId && data.versionId === page.versionId,
+      'La página y la versión publicada de TEST todavía no coinciden. Vuelve a comprobarlas.',
+      409,
+    );
+  }
+  return { version: page.versionId, rendered: bundles.length > 0 };
 }
