@@ -19,6 +19,8 @@ import { invite, redeem, latestKey, unavailable } from './invitation.mjs';
 import { adminName, permanentAdmin, validPassword } from './administrator.mjs';
 import { discover } from './discovery.mjs';
 import { checkTesting, testingMode } from './testing-check.mjs';
+import { applicationReleases } from './application-releases.mjs';
+import { releaseDraft, eligibleDraft } from './release-draft.mjs';
 import { REGISTRY, rootPk, configure, compiled, publicLanding } from './landings.mjs';
 import { lookupClient, changeClient, publicClients } from './clients.mjs';
 import { hash, nonce, ensure, exact, denied, parseBody, Refusal } from './validation.mjs';
@@ -93,6 +95,7 @@ export function createService({
   saveGitHub,
   discovery = discover,
   readPage,
+  releaseFetch,
 }) {
   return async function api({ method, path, headers, raw, cookies = [], query = '', source = '' }) {
     let landingHeaders;
@@ -142,7 +145,8 @@ export function createService({
       const team = path === '/api/team';
       const assistants = path === '/api/assistants';
       const work = path === '/api/work';
-      const aggregate = path === '/api/overview' || team || work;
+      const releases = path === '/api/app-releases';
+      const aggregate = path === '/api/overview' || team || work || releases;
       if (aggregate) {
         ensure(method === 'GET', denied, 405);
         ensure(testing && registry && (!headers.origin || headers.origin === origin), denied, 403);
@@ -391,14 +395,17 @@ export function createService({
       }
       if (aggregate) {
         ensure(manager && !session.invitation, denied, 403);
-        await store.limit('OVERVIEW#' + hash(sub), 12);
-        const projects = await overview({
-          store,
-          registry,
-          now: now(),
-          team: team ? session : undefined,
-          work: work && { session, ...workIdentity(session, now()) },
-        });
+        ensure(!releases || (!portal && !session.connector), denied, 403);
+        await store.limit((releases ? 'APP-RELEASES#' : 'OVERVIEW#') + hash(sub), 12);
+        const projects = releases
+          ? await applicationReleases(registry, releaseFetch)
+          : await overview({
+              store,
+              registry,
+              now: now(),
+              team: team ? session : undefined,
+              work: work && { session, ...workIdentity(session, now()) },
+            });
         // A multi-project read may outlive a session, permission change or project deadline.
         if (permanent) ensure((await auth.current(session.username)) === sub, denied, 403);
         const [latest, still, sites] = await Promise.all([
@@ -435,6 +442,7 @@ export function createService({
           'La lista de proyectos cambió. Pulsa Actualizar.',
           409,
         );
+        if (releases) return json({ releases: projects, registryVersion: registry.version });
         for (const row of projects)
           if (row.endsAt !== null && row.endsAt <= timestamp) {
             row.tickets = [];
@@ -448,6 +456,7 @@ export function createService({
           csrf: session.csrf,
           ...(work && {
             registryVersion: registry.version,
+            ...(registry.projects.some((site) => site.enabled && site.application) && { appReleases: true }),
             collaborators: collaborators(registry),
             github: githubSummary(registry, session),
             ...workIdentity(session, timestamp),
@@ -698,8 +707,13 @@ export function createService({
       const alerts =
         !portal && followup && registry.invitations === true && !!notify && (manager || !operator);
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
-      const checkContext = { ...ctx, getGitHub, githubFetch, readPage };
+      const checkContext = { ...ctx, getGitHub, githubFetch, readPage, releaseFetch };
       const human = testing && operator && !portal && !session.connector && !session.invitation;
+      if (path === '/api/release-draft') {
+        ensure(human && manager && site.enabled, denied, 403);
+        await store.limit('RELEASE-DRAFT#' + who, 30);
+        return json(releaseDraft(input, board.list(true), site, current));
+      }
       if (path === '/api/testing-check') {
         ensure(human && site?.enabled, denied, 403);
         exact(input, ['id', 'revision', 'workVersion']);
@@ -859,6 +873,7 @@ export function createService({
           const aliases = new Map(roster?.clients.map((c) => [hash(pk + '#' + c.sub), c.alias]));
           for (const t of tickets) {
             const plan = current.work?.[t.id];
+            if (human && site.enabled && eligibleDraft(t)) t.releaseDraft = true;
             if (plan && (plan.priority || plan.due || plan.issue || plan.pr)) {
               t.plan = {
                 due: plan.due,

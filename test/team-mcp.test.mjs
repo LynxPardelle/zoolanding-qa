@@ -120,7 +120,7 @@ test('handshake clients negotiate a supported version, ping, list tools and ackn
   const { tools } = (await rpc('tools/list')).result;
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['qa_list_projects', 'qa_list_tickets', 'qa_get_work_context'],
+    ['qa_list_projects', 'qa_list_tickets', 'qa_get_work_context', 'qa_list_implementation'],
   );
   assert.deepEqual(tools[2].inputSchema.required, ['project', 'id']);
   assert.deepEqual(tools[2]._meta.securitySchemes[0].scopes, ['qa.read']);
@@ -155,9 +155,11 @@ test('current MCP supports stateless discovery and validates all standard header
   assert.equal(result.ttlMs, 0);
   assert.equal(result._meta['io.modelcontextprotocol/serverInfo'].name, 'zooberiah-qa');
   const schema = (await rpc('tools/list', params, { ...headers, 'mcp-method': 'tools/list' })).result;
-  assert.equal(schema.tools.length, 5);
-  assert.equal(schema.tools[3].annotations.readOnlyHint, false);
-  assert.deepEqual(schema.tools[4].inputSchema.required, ['project', 'id', 'revision', 'status']);
+  assert.equal(schema.tools.length, 6);
+  assert.equal(schema.tools[3].annotations.readOnlyHint, true);
+  assert.deepEqual(schema.tools[3]._meta.securitySchemes[0].scopes, ['qa.read']);
+  assert.equal(schema.tools[4].annotations.readOnlyHint, false);
+  assert.deepEqual(schema.tools[5].inputSchema.required, ['project', 'id', 'revision', 'status']);
   const command = { ...params, name: 'qa_mark_read', arguments: { ...first, read: true } };
   const mcp = { ...headers, 'mcp-method': 'tools/call', 'mcp-name': command.name };
   for (const changes of [
@@ -194,6 +196,7 @@ function workFixture() {
   p.tickets = [
     {
       ...p.tickets[0],
+      workVersion: 4,
       due: '2028-02-29',
       priority: 'high',
       issue: 'https://github.com/Team/Second/issues/15',
@@ -228,6 +231,8 @@ test('work context reads one project and separates GitHub deployment from the QA
   const result = data(await call(contextTool, request));
   assert.deepEqual(result, {
     ...first,
+    workVersion: 4,
+    implementationReady: false,
     enabled: true,
     status: 'new',
     priority: 'high',
@@ -295,6 +300,102 @@ test('work context rejects unscoped input, unavailable boards and untrusted meta
     { deployment: { ...ticket.deployment, checkedAt: 'Private text' } },
   ])
     await fails([{ ...p, tickets: [{ ...ticket, ...patch }] }]);
+});
+
+test('implementation inbox is ordered, read only and excludes paused, waiting, review and completed work', async () => {
+  const a = workFixture();
+  const ready = {
+    ...a.tickets[0],
+    prState: 'draft',
+    issueState: 'open',
+    developmentState: 'development',
+    deployment: undefined,
+  };
+  a.tickets = [
+    ready,
+    ...[
+      { status: 'done' },
+      { status: 'blocked' },
+      { status: 'awaiting' },
+      { status: 'verify' },
+      { waiting: true },
+      { issuePending: true },
+      { prState: 'open' },
+      { prState: 'merged' },
+    ].map((patch, i) => ({ ...ready, id: 'QA-00' + (i + 2), ...patch })),
+  ];
+  const b = {
+    ...a,
+    id: 'studio',
+    tickets: [
+      { ...ready, priority: '', assignee: '', due: '2027-01-01' },
+      {
+        ...ready,
+        id: 'QA-002',
+        due: '2027-10-06',
+        assignee: 'Other Alias',
+        status: 'doing',
+        adjustments: true,
+      },
+    ],
+  };
+  const scope = [];
+  const { call, calls } = harness({
+    me: 'private OWNER',
+    snapshot: async (project, implementation) => {
+      scope.push([project, implementation]);
+      const projects = [
+        a,
+        b,
+        { ...a, id: 'paused', enabled: false },
+        { ...a, id: 'expired', endsAt: 10 },
+        { ...a, id: 'missing', unreadable: true },
+      ];
+      return projects.filter((p) => !project || p.id === project);
+    },
+  });
+  const tool = 'qa_list_implementation';
+  const query = async (args) => data(await call(tool, args));
+  const result = await query({ limit: 2 });
+  assert.deepEqual(scope, [[undefined, true]]);
+  assert.equal(result.total, 3);
+  assert.equal(result.partial, true);
+  assert.equal(result.unavailable, 2);
+  assert.equal(result.nextOffset, 2);
+  assert.deepEqual(
+    result.tasks.map((t) => [t.project, t.id, t.assignment, t.adjustments]),
+    [
+      ['studio', 'QA-002', 'other', true],
+      ['taller', 'QA-001', 'mine', false],
+    ],
+  );
+  assert.ok(result.tasks.every((t) => t.implementationReady && t.workVersion === 4));
+  assert.equal(result.tasks[1].url, origin + '/projects?project=taller#work/QA-001');
+  assert.deepEqual(result.tasks[1].pr, { number: 39, repositorySlot: 2, state: 'draft' });
+  assert.doesNotMatch(JSON.stringify(result), /private|other alias|github\.com|team\/|\.example\.test\/\//i);
+  assert.deepEqual((await query({ assignment: 'mine' })).tasks, [result.tasks[1]]);
+  assert.equal((await query({ project: 'studio', priority: 'none' })).tasks[0].assignment, 'unassigned');
+  assert.deepEqual(scope.at(-1), ['studio', true]);
+  const tail = await query({ offset: 2 });
+  assert.equal(tail.nextOffset, null);
+  assert.deepEqual(tail.tasks, (await query({ assignment: 'unassigned' })).tasks);
+  assert.equal((await call(tool, { project: 'gone' })).isError, true);
+  const fresh = { ...first, workVersion: 4 };
+  assert.equal(data(await call(contextTool, fresh)).implementationReady, true);
+  for (const change of [{ revision: 1 }, { workVersion: 2 }])
+    assert.equal((await call(contextTool, { ...fresh, ...change })).isError, true);
+  const n = scope.length;
+  for (const fields of [
+    { assignment: 'other' },
+    { assignee: 'Private owner' },
+    { limit: 26 },
+    { priority: 'now' },
+    { copy: true },
+  ])
+    assert.equal((await call(tool, fields)).isError, true);
+  assert.equal((await call(contextTool, { ...request, workVersion: 1 })).isError, true);
+  assert.equal(scope.length, n);
+  assert.deepEqual(calls, []);
 });
 
 test('project summary includes empty and paused projects, redacts expired and unavailable counts', async () => {

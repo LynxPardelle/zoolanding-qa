@@ -40,6 +40,24 @@ function publicText(value, max) {
   return value.trim();
 }
 
+// The authenticated web editor accepts one change per line. Reuse the adapter
+// text policy without providing any transport or credentials to the browser.
+export function releaseCopy({ title, summary, changes }) {
+  if (!Array.isArray(changes) || changes.length !== 1) throw Error();
+  const body = {
+    title: publicText(title, 160),
+    summary: publicText(summary, 5000),
+    changes: [publicText(changes[0], 700)],
+  };
+  if (
+    [body.title, body.summary, ...body.changes].some((s) =>
+      /[\p{C}]|\bloc_|\bbearer\s|\b(?:issue|pr)\s*#?\d+|\b[a-z0-9-]+\.(?:com|net|mx|org|io)\b/iu.test(s),
+    )
+  )
+    throw Error();
+  return body;
+}
+
 export function prepareDraft(scope, copy, verifiedRefs) {
   requireShape(scope, ['environment', 'orgId', 'projectId', 'batchId']);
   const { environment, orgId, projectId, batchId } = scope;

@@ -4,6 +4,7 @@ import { testingPage } from './discovery.mjs';
 import { workRepos } from './work.mjs';
 import { githubReference } from './integrations/github.mjs';
 import { testingRun } from './integrations/github-deployment.mjs';
+import { applicationProof } from './application-releases.mjs';
 
 const retry = 'Vuelve a comprobar TEST y confirma el cambio en la página antes de solicitar la revisión.';
 
@@ -55,9 +56,9 @@ export async function checkTesting(ctx, board, ticket, proof) {
       409,
     );
   await store.limit('TEST-CHECK#' + who, 15);
-  const [run, landing] = await Promise.all([
+  const [run, landing, appVersion] = await Promise.all([
     deployment(ctx, plan),
-    // Application hosts are never network targets, even for registered apps.
+    // Only fixed release markers may be read for supported applications.
     site.application
       ? undefined
       : readPage({
@@ -66,6 +67,7 @@ export async function checkTesting(ctx, board, ticket, proof) {
           domain: site.domain,
           path: page.path,
         }),
+    site.application ? applicationProof(registry, site, plan?.pr, ctx.releaseFetch) : undefined,
   ]);
   if (run.draft)
     ensure(
@@ -74,9 +76,13 @@ export async function checkTesting(ctx, board, ticket, proof) {
       409,
     );
   const kind = site.application
-    ? run.version
-      ? 'workflow'
-      : 'manual'
+    ? appVersion
+      ? plan?.pr
+        ? 'application'
+        : 'branch'
+      : run.version
+        ? 'workflow'
+        : 'manual'
     : run.draft
       ? landing.rendered
         ? 'matched'
@@ -94,6 +100,7 @@ export async function checkTesting(ctx, board, ticket, proof) {
     plan?.pr,
     run.version,
     landing?.version,
+    appVersion,
   ];
   const stamp = at + '.' + createHmac('sha256', session.pk).update(JSON.stringify(fingerprint)).digest('hex');
   if (proof) ensure(stamp === proof.testingStamp && Date.now() - at < 600000, retry, 409);

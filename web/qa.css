@@ -541,3 +541,43 @@ body:has(dialog[open]) {
   width: fit-content;
   padding: 4px 0;
 }
+
+.qa-draft {
+  background: #f3f8f6;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 14px;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+.qa-draft summary,
+.work .qa-testing summary {
+  font-weight: 700;
+  color: var(--green);
+  cursor: pointer;
+}
+.qa-draft p {
+  font-size: 14px;
+  line-height: 1.45;
+}
+.qa-draft label,
+.qa-draft details {
+  margin: 12px 0;
+}
+.qa-draft .draft-consent {
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+}
+.qa-draft .draft-consent input {
+  width: 20px;
+  min-height: 20px;
+  accent-color: var(--green);
+}
+.qa-draft .draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qa-draft .draft-actions button {
+  flex: 1 1 150px;
+}
