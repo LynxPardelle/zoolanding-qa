@@ -17,6 +17,17 @@ An assignment records a plan for the team. Connecting an assistant and sharing t
 
 Only eligible tasks can receive a new assignment. An existing assignment stays visible during a pause, question, review or closure and can be cleared by selecting **Sin IA**. Such tasks leave the implementation inbox until eligible again. The optional `assistant` and `assistantMode` fields in a work save are paired. Omitting both retains the prior choice and sending two empty strings removes it. Every change checks the same ticket revision and planning version as other work edits.
 
+## Supervise AI work
+
+Open **Mi trabajo → Ejecuciones de IA** (`/projects#executions`) as a TEST manager. The dashboard shows assignments across available projects and the latest execution on each ticket. A new assignment and its predecessor can appear as separate records. Filter by phase, project, assistant, folio or owner. Use **Cargar primero** when the summary deferred a project. The visible page reads the work summary once a minute. A failed read keeps the previous view and identifies the last successful check.
+
+1. Choose a **Por iniciar** task. On the [assistant connection](assistants.md), enable management and explicitly allow execution reporting for that provider. Reauthorize an existing connection if needed. Check the provider, permissions and destination first.
+2. Expand **Instrucciones para…**, check the scope and copy the instructions into the authorized assistant. The prompt identifies the project, folio, revision, plan version, assistant and task type. Share the approved objective and acceptance criteria separately. An assignment alone never invokes the assistant.
+3. Follow **En curso** for development and tests. Open **Actividad reciente** for up to eight updates from the latest run. The values are assistant-reported totals at each update. Check actual test evidence, pull requests and deployments separately. A blocked run needs team input. A run marked **Por revisar** requires human review. Use **Revisar reporte** for the customer workflow and **Ver tarea** for the plan.
+4. **Cancelar ejecución** stops QA from accepting further updates for the selected run. Stop external work in the assistant itself. If the version changes during cancellation, refresh and check the latest update before trying again. To repeat a blocked, cancelled or reviewed run, check eligibility and save the plan again. A changed plan or ticket revision makes the earlier report historical.
+
+Open **Entregas** for approved changes. Execution reports grant no approval, publication, deployment or notification authority. To verify the supervisor with synthetic data, run `node test/executions-browser.mjs` and repeat with `--webkit` where available.
+
 ## Directory and personal alerts
 
 In **Directorio**, choose **Registrar mi alias** or **Agregar colaborador**. Use each person's exact **Mi trabajo** alias and a short display name. Only existing authorized managers can sign in and receive assignment alerts. Names and aliases are internal labels. They do not provision identities or limit project access. Pausing a person prevents new assignments and preserves earlier work. Use **Ver tareas** to redistribute their pending work. Load counts reflect the available projects and the Central calendar.

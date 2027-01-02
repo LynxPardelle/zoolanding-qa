@@ -48,7 +48,8 @@ export function parseBody(raw, limit = 12288, allowRead = false, delivery = fals
           ([key, v]) =>
             typeof v === 'string' ||
             typeof v === 'number' ||
-            (allowRead && key === 'read' && typeof v === 'boolean') ||
+            (allowRead === true && key === 'read' && typeof v === 'boolean') ||
+            (allowRead === 'publication' && key === 'published' && typeof v === 'boolean') ||
             (delivery &&
               ((['refs', 'changes'].includes(key) && Array.isArray(v)) ||
                 (key === 'receipt' && v && typeof v === 'object' && !Array.isArray(v)))),

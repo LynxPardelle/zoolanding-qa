@@ -58,6 +58,7 @@ jobs:
           node test/team-browser.mjs
           node test/work-browser.mjs
           node test/deliveries-browser.mjs
+          node test/executions-browser.mjs
           node test/assignment-mail-browser.mjs
           node test/github-settings-browser.mjs
           node test/assistants-browser.mjs

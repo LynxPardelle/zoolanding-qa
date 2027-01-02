@@ -6,6 +6,7 @@ import { markTeam } from './team.mjs';
 import { overview } from './overview.mjs';
 import { workIdentity, workAssistants as providers } from './work.mjs';
 import { teamMcp } from './integrations/team-mcp.mjs';
+import { recordExecution } from './executions.mjs';
 
 const now = () => Math.floor(Date.now() / 1000);
 const scopes = ['qa.read', 'qa.manage', 'offline_access'];
@@ -120,6 +121,7 @@ function publicConnection(row) {
     provider: row.sk,
     version: row.version,
     canWrite: row.allowed.includes('qa.manage'),
+    ...(row.canExecute === true && row.allowed.includes('qa.manage') && { canExecute: true }),
     expires: row.ttl * 1000,
   };
 }
@@ -147,6 +149,7 @@ export async function manageAssistant({ store, session, grant, member, origin, p
       proof,
       event: {
         action: proof ? 'connect' : 'revoke',
+        ...(proof && link.canExecute === true && { canExecute: true }),
         provider: link.sk,
         at: new Date().toISOString(),
         actor: hash(sub),
@@ -180,7 +183,8 @@ export async function manageAssistant({ store, session, grant, member, origin, p
       version: prior?.version ?? '',
     };
   ensure(input.version === (prior?.version ?? ''), 'La conexión cambió. Repite el proceso.', 409);
-  ensure(['deny', 'read', 'manage'].includes(input.mode) && (input.mode !== 'manage' || canWrite));
+  const managing = input.mode === 'manage' || input.mode === 'execute';
+  ensure(['deny', 'read'].includes(input.mode) || (managing && canWrite));
   const dest = new URL(c.uri);
   dest.searchParams.set('state', state);
   dest.searchParams.set('iss', origin);
@@ -190,7 +194,7 @@ export async function manageAssistant({ store, session, grant, member, origin, p
       version = nonce();
     const key = linkKey(sub, c.provider);
     const allowed = requested.filter(
-      (s) => (s !== 'qa.manage' || input.mode === 'manage') && (s !== 'offline_access' || offline),
+      (s) => (s !== 'qa.manage' || managing) && (s !== 'offline_access' || offline),
     );
     const link = {
       ...key,
@@ -200,6 +204,7 @@ export async function manageAssistant({ store, session, grant, member, origin, p
       grantVersion,
       client,
       allowed,
+      ...(input.mode === 'execute' && { canExecute: true }),
       ttl,
       ...(session.permanent && { permanent: true, username: session.username }),
     };
@@ -319,8 +324,17 @@ async function invoke(deps, raw, headers) {
   ensure(auth, denied, 401);
   const session = await store.get(ref('ACCESS', auth[1]));
   const { grant, link } = await validateGrant(deps, session);
-  ensure(session.allowed.includes('qa.read'), denied, 401);
+  ensure(
+    session.allowed.includes('qa.read') &&
+      session.sub === link.sub &&
+      session.grantVersion === link.grantVersion &&
+      session.allowed.every((scope) => link.allowed.includes(scope)),
+    denied,
+    401,
+  );
   const canWrite = session.allowed.includes('qa.manage');
+  // A prior qa.manage approval only covers read marks and status proposals.
+  const canExecute = canWrite && link.canExecute === true;
   await store.limit('MCP#USER#' + hash(session.sub), 90);
   let registry;
   const snapshot = async (workProject, implementation = false) => {
@@ -359,7 +373,19 @@ async function invoke(deps, raw, headers) {
       409,
     );
     await validateGrant(deps, session);
-    return { board, window, pk };
+    return { board, window, pk, site };
+  };
+  const execution = async (args, start) => {
+    ensure(canExecute, denied, 403);
+    registry = await store.get(REGISTRY);
+    const { board, window, site } = await target(args);
+    const { project, ...input } = args;
+    return recordExecution(
+      { store, session, grant, registry, site, window, canExecute },
+      board,
+      input,
+      start,
+    );
   };
   const mark = async (args) => {
     const { board, window, pk } = await target(args);
@@ -386,6 +412,8 @@ async function invoke(deps, raw, headers) {
     headers,
     origin,
     canWrite,
+    canExecute,
+    execution,
     snapshot,
     mark,
     prepare,

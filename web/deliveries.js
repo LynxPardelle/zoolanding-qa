@@ -94,7 +94,7 @@ function focus(node) {
   node.scrollIntoView({ block: 'nearest' });
 }
 
-export function renderDeliveries(root, state, { post, refresh }) {
+export function renderDeliveries(root, state, { post, refresh, snapshot }) {
   const panel = el('section', null, 'deliveries');
   const projects = state.projects.filter((p) => !p.unreadable && (p.endsAt === null || p.endsAt > state.now));
   const active = projects.filter((p) => !unavailable(p, state.now));
@@ -120,6 +120,7 @@ export function renderDeliveries(root, state, { post, refresh }) {
   const nav = el('nav');
   nav.append(
     link('← Mi trabajo', '#work'),
+    link('Ejecuciones de IA', '#executions'),
     button('Ver historial ↓', () => focus(heading), 'secondary'),
   );
   const title = el('h1', 'Entregas');
@@ -140,7 +141,7 @@ export function renderDeliveries(root, state, { post, refresh }) {
     heading,
     el(
       'p',
-      'Último estado compartido desde Logs of Change. Para consultarlo de nuevo, abre la entrega y comparte su estado.',
+      'Para recibir cambios automáticamente, abre la entrega en Logs of Change y activa el seguimiento al compartir su estado. También puedes actualizarla manualmente.',
       'dl-muted',
     ),
     block('dl-filters', label('Filtrar por proyecto', projectFilter), label('Buscar entrega', find)),
@@ -151,7 +152,92 @@ export function renderDeliveries(root, state, { post, refresh }) {
   panel.append(block('dl-grid', picker, history));
   root.replaceChildren(panel);
   const live = () => panel.isConnected && location.hash === '#deliveries';
-  let transfer;
+  let transfer,
+    early,
+    checkedAt = state.now,
+    polling = false,
+    generation = 0;
+  const pollMessage = note();
+  history.insertBefore(pollMessage, cards);
+  async function poll() {
+    if (
+      !live() ||
+      !snapshot ||
+      document.hidden ||
+      polling ||
+      transfer ||
+      !projects.some(
+        (p) =>
+          p.enabled && p.deliveries?.some((d) => d.tracking && !d.stale && d.tracking.expiresAt > checkedAt),
+      )
+    )
+      return;
+    const prior = generation;
+    polling = true;
+    try {
+      const next = await snapshot();
+      if (!live() || transfer || generation !== prior) return;
+      let partial = false;
+      for (const project of projects) {
+        const source = next.projects.find((p) => p.id === project.id);
+        if (!source || source.unreadable || (source.endsAt !== null && source.endsAt <= next.now)) {
+          partial = true;
+          continue;
+        }
+        // Update only watched cards. Never replace an in-progress draft,
+        // filters or focused controls, even if a request finishes late.
+        for (const [i, old] of (project.deliveries ?? []).entries()) {
+          if (!old.tracking) continue;
+          const fresh = source.deliveries?.find((d) => d.id === old.id);
+          if (!fresh) {
+            partial = true;
+            continue;
+          }
+          const row = [...cards.children].find((n) => n.dataset.delivery === old.id);
+          if (
+            row &&
+            (row.inert ||
+              row.querySelector('.dl-cancel[open]') ||
+              (row !== document.activeElement && row.contains(document.activeElement)))
+          )
+            continue;
+          if (
+            JSON.stringify(fresh) === JSON.stringify(old) &&
+            old.tracking.expiresAt > checkedAt === old.tracking.expiresAt > next.now
+          )
+            continue;
+          project.deliveries[i] = fresh;
+          if (row) {
+            const replacement = card(project, fresh, '', next.now);
+            replacement.querySelector('details').open = row.querySelector('details').open;
+            const focused = row === document.activeElement;
+            row.replaceWith(replacement);
+            if (focused) {
+              replacement.tabIndex = -1;
+              replacement.focus({ preventScroll: true });
+            }
+          }
+        }
+      }
+      checkedAt = next.now;
+      feedback(
+        pollMessage,
+        partial ? 'Algunos proyectos no se pudieron consultar. Actualiza el tablero.' : '',
+        partial,
+      );
+    } catch {
+      if (live() && generation === prior)
+        feedback(
+          pollMessage,
+          'No pudimos actualizar el historial. Conservamos el último estado recibido.',
+          true,
+        );
+    } finally {
+      polling = false;
+    }
+  }
+  const interval = setInterval(poll, 60000);
+  document.addEventListener('visibilitychange', poll);
   function disconnect() {
     if (transfer) clearTimeout(transfer.timer);
     transfer = undefined;
@@ -209,7 +295,7 @@ export function renderDeliveries(root, state, { post, refresh }) {
   }
   async function receive(event) {
     const channel = transfer;
-    const { type, request, receipt } = event.data ?? {};
+    const { type, request, receipt, automatic } = event.data ?? {};
     if (
       !channel ||
       !live() ||
@@ -246,14 +332,23 @@ export function renderDeliveries(root, state, { post, refresh }) {
         channel.stop.disabled = false;
       }
     } else if (type === 'qa-release-status' && receipt && typeof receipt === 'object') {
+      if (automatic !== undefined && !['release', 'both'].includes(automatic)) return;
       channel.busy = true;
       channel.stop.disabled = true;
       try {
-        const { delivery } = await post('delivery-sync', project.id, { id: item.id, receipt });
+        const { delivery, watch } = await post('delivery-sync', project.id, {
+          id: item.id,
+          receipt,
+          ...(automatic && { automatic, watchId: item.tracking?.id ?? '' }),
+        });
         if (!valid()) return;
-        send({ type: 'qa-release-ack', ok: true });
+        send({ type: 'qa-release-ack', ok: true, ...(automatic && watch && { watch }) });
         disconnect();
         saved(project, delivery, 'Estado actualizado desde Logs of Change.');
+        if (watch) {
+          clearTimeout(early);
+          early = setTimeout(poll, 3000);
+        }
       } catch (e) {
         if (valid()) {
           send({ type: 'qa-release-ack', ok: false });
@@ -267,6 +362,7 @@ export function renderDeliveries(root, state, { post, refresh }) {
   }
   window.addEventListener('message', receive);
   function saved(p, item, notice) {
+    generation++;
     const items = (p.deliveries ??= []);
     const index = items.findIndex((v) => v.id === item.id);
     if (index < 0) items.push(item);
@@ -438,8 +534,9 @@ export function renderDeliveries(root, state, { post, refresh }) {
     picker.append(form);
   }
 
-  function card(project, item, notice) {
+  function card(project, item, notice, now = Math.max(state.now, Math.floor(Date.now() / 1000))) {
     const row = el('article', null, 'dl-card');
+    row.dataset.delivery = item.id;
     const { receipt, refs } = item;
     const log = item.history;
     const last = log.at(-1);
@@ -450,7 +547,10 @@ export function renderDeliveries(root, state, { post, refresh }) {
     for (const ref of refs) links.append(ticketLink(project, ref.id));
     row.append(links);
     const info = last
-      ? 'Compartido el ' + when(last.at) + ' · Revisión ' + last.revision
+      ? (last.automatic ? 'Actualización automática del ' : 'Compartido el ') +
+        when(last.at) +
+        ' · Revisión ' +
+        last.revision
       : 'Preparada el ' + when(item.createdAt);
     row.append(el('p', info, 'dl-muted'));
     if (receipt?.status === 'accepted' && !receipt.published)
@@ -470,7 +570,7 @@ export function renderDeliveries(root, state, { post, refresh }) {
     const timeline = el('ol');
     for (const event of [...log].reverse()) {
       const entry = el('li', status(event) + ' · Revisión ' + event.revision);
-      entry.append(el('span', when(event.at), 'dl-muted'));
+      entry.append(el('span', when(event.at) + (event.automatic ? ' · Automática' : ''), 'dl-muted'));
       timeline.append(entry);
     }
     const initial = el('li', 'Preparada en QA');
@@ -480,6 +580,62 @@ export function renderDeliveries(root, state, { post, refresh }) {
     row.append(detail);
     const message = note(notice);
     row.append(message);
+    if (item.tracking) {
+      const w = item.tracking;
+      const active = project.enabled && !item.stale && w.expiresAt > now;
+      const status =
+        w.expiresAt <= now
+          ? 'Sincronización vencida'
+          : !active
+            ? 'Sincronización en pausa'
+            : !w.releaseAt
+              ? 'Pendiente de confirmar la conexión'
+              : w.publication && !w.publicationAt
+                ? 'Revisiones conectadas · Publicación pendiente de conexión'
+                : w.publication
+                  ? 'Revisiones y publicación conectadas'
+                  : 'Revisiones conectadas';
+      row.append(
+        el('b', status),
+        el(
+          'p',
+          (w.releaseAt ? 'Último aviso de revisión · ' + when(w.releaseAt) + '. ' : '') +
+            (w.publicationAt ? 'Último aviso de publicación · ' + when(w.publicationAt) + '. ' : '') +
+            'Vencimiento · ' +
+            when(w.expiresAt * 1000) +
+            '.',
+          'dl-muted',
+        ),
+      );
+      if (active && (!w.releaseAt || (w.publication && !w.publicationAt)))
+        row.append(
+          note(
+            'Espera la confirmación. Si no llega, vuelve a activar la sincronización desde Logs of Change.',
+          ),
+        );
+      const cancel = el('details', null, 'dl-cancel');
+      cancel.append(
+        el('summary', 'Detener sincronización'),
+        el('p', 'QA dejará de recibir avisos de esta entrega. El historial se conserva.', 'dl-muted'),
+        button(
+          'Confirmar detención',
+          async () => {
+            if (transfer?.busy) return feedback(message, 'Espera a que termine la sincronización.', true);
+            disconnect();
+            row.inert = true;
+            try {
+              const { delivery } = await post('delivery-stop', project.id, { id: item.id, watchId: w.id });
+              if (live()) saved(project, delivery, 'Sincronización detenida.');
+            } catch (e) {
+              row.inert = false;
+              feedback(message, reason(e), true);
+            }
+          },
+          'secondary',
+        ),
+      );
+      row.append(cancel);
+    }
     if (!project.enabled || item.stale) {
       row.append(
         note(
@@ -608,6 +764,9 @@ export function renderDeliveries(root, state, { post, refresh }) {
   draw();
   return () => {
     disconnect();
+    clearTimeout(early);
+    clearInterval(interval);
+    document.removeEventListener('visibilitychange', poll);
     window.removeEventListener('message', receive);
   };
 }

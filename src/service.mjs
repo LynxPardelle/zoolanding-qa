@@ -22,6 +22,7 @@ import { checkTesting, testingMode } from './testing-check.mjs';
 import { applicationReleases } from './application-releases.mjs';
 import { releaseDraft, eligibleDraft } from './release-draft.mjs';
 import { deliveryAction, deliveryPaths, reserved } from './deliveries.mjs';
+import { cancelExecution } from './executions.mjs';
 import { REGISTRY, rootPk, configure, compiled, publicLanding } from './landings.mjs';
 import { lookupClient, changeClient, publicClients } from './clients.mjs';
 import { hash, nonce, ensure, exact, denied, parseBody, Refusal } from './validation.mjs';
@@ -719,8 +720,12 @@ export function createService({
       const ctx = { store, session, grant, registry, window, pk, who, member, site, notify, source, auth };
       const checkContext = { ...ctx, getGitHub, githubFetch, readPage, releaseFetch };
       const human = testing && operator && !portal && !session.connector && !session.invitation;
-      if (deliveryRequest) {
+      if (path === '/api/execution-cancel') {
         ensure(human && manager && site.enabled, denied, 403);
+        return json(await cancelExecution(ctx, current, input));
+      }
+      if (deliveryRequest) {
+        ensure(human && manager && (site.enabled || path === '/api/delivery-stop'), denied, 403);
         return json(await deliveryAction(ctx, current, board.list(true), path.slice(5), input));
       }
       if (path === '/api/release-draft') {
